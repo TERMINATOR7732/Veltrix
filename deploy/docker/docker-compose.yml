@@ -1,0 +1,67 @@
+# ==============================================================================
+# VELTRIX DOCKER COMPOSE APPLIANCE DEFINITION
+# Preserves container compatibility for future packaging milestones.
+# Localhost-only port binding enforced by default.
+# ==============================================================================
+
+version: "3.8"
+
+services:
+  veltrix-app:
+    image: veltrix-app:latest
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    container_name: veltrix-app
+    restart: unless-stopped
+    init: true  # Guarantees PID 1 signal reaping and clean SIGTERM handling
+    read_only: true
+    user: "10001:10001"
+    environment:
+      - VELTRIX_ENV=production
+      - VELTRIX_HOST=0.0.0.0
+      - VELTRIX_PORT=8000
+      - VELTRIX_DATA_DIR=/data
+      - VELTRIX_PROFILE=standard
+    volumes:
+      - veltrix_data:/data
+      - veltrix_tmp:/tmp
+    networks:
+      - veltrix-net
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:8000/healthz"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+  veltrix-proxy:
+    image: caddy:2.8-alpine
+    container_name: veltrix-proxy
+    restart: unless-stopped
+    ports:
+      # Bound strictly to loopback interface (127.0.0.1) on host
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ../caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - veltrix-net
+    depends_on:
+      - veltrix-app
+
+networks:
+  veltrix-net:
+    driver: bridge
+    internal: false
+
+volumes:
+  veltrix_data:
+    driver: local
+  veltrix_tmp:
+    driver: local
+  caddy_data:
+    driver: local
+  caddy_config:
+    driver: local

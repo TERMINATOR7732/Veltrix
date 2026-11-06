@@ -1,0 +1,49 @@
+# ==============================================================================
+# VELTRIX EDGE INGRESS CONFIGURATION (Caddy 2)
+# Milestone: MS-01
+# Binding: Localhost Loopback Only (127.0.0.1:8080)
+# Upstream: FastAPI ASGI Daemon (127.0.0.1:8000)
+# ==============================================================================
+
+{$VELTRIX_INGRESS_HOST:127.0.0.1}:{$VELTRIX_INGRESS_PORT:8080} {
+    # Logging Configuration
+    log {
+        output stdout
+        format json
+        level INFO
+    }
+
+    # Security Headers
+    header {
+        # Prevent MIME type sniffing
+        X-Content-Type-Options "nosniff"
+        # Prevent Clickjacking / Framing
+        X-Frame-Options "DENY"
+        # Referrer Policy
+        Referrer-Policy "no-referrer"
+        # Content Security Policy (Self-Hosted Baseline)
+        Content-Security-Policy "default-src 'self'; frame-ancestors 'none';"
+        # Strip Server Identification
+        -Server
+    }
+
+    # Request Body Size Limit (Ratified Ingress Ceiling: 100 MB)
+    # Accommodates HTTP multipart MIME boundaries, headers, and metadata.
+    # Note: Application-level source archive limit is 50 MB, validated by FastAPI.
+    request_body {
+        max_size 100MB
+    }
+
+    # Reverse Proxy to Local Veltrix Daemon
+    reverse_proxy 127.0.0.1:8000 {
+        header_up Host {host}
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-For {remote_host}
+        header_up X-Forwarded-Proto {scheme}
+
+        # Health Check to Upstream
+        health_uri /healthz
+        health_interval 15s
+        health_timeout 2s
+    }
+}

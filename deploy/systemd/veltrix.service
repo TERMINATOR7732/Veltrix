@@ -1,0 +1,33 @@
+[Unit]
+Description=Veltrix Intelligent Cloud Cost & Infrastructure Optimization Daemon
+After=network.target local-fs.target
+Documentation=https://github.com/veltrix/veltrix
+
+[Service]
+Type=simple
+User=veltrix
+Group=veltrix
+WorkingDirectory=/opt/veltrix
+EnvironmentFile=-/etc/veltrix/veltrix.env
+ExecStart=/opt/veltrix/.venv/bin/uvicorn veltrix_daemon.main:app --host 127.0.0.1 --port 8000 --no-access-log
+Restart=always
+RestartSec=5s
+KillSignal=SIGTERM
+TimeoutStopSec=30
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=veltrix-daemon
+
+# Hardened Systemd Security Sandbox
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/veltrix/data /var/log/veltrix
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target
