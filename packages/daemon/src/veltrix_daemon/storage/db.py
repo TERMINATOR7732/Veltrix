@@ -1379,7 +1379,28 @@ class PostgresAuthTransaction:
 
 def configure_auth_connection(conn: psycopg.Connection[Any]) -> None:
     """Set effective role to 'veltrix_auth' upon connection initialization."""
-    conn.execute("SET ROLE veltrix_auth;")
+    if not conn.closed:
+        try:
+            conn.execute("SET ROLE veltrix_auth;")
+            if (
+                hasattr(conn, "info")
+                and conn.info.transaction_status != psycopg.pq.TransactionStatus.IDLE
+                and hasattr(conn, "commit")
+                and callable(conn.commit)
+            ):
+                conn.commit()
+            if (
+                hasattr(conn, "info")
+                and conn.info.transaction_status != psycopg.pq.TransactionStatus.IDLE
+            ):
+                raise psycopg.ProgrammingError(
+                    f"configure_auth_connection failed to leave connection in IDLE state "
+                    f"(status={conn.info.transaction_status.name})."
+                )
+        except Exception:
+            with suppress(Exception):
+                conn.close()
+            raise
 
 
 def reset_auth_connection(conn: psycopg.Connection[Any]) -> None:
@@ -1397,6 +1418,21 @@ def reset_auth_connection(conn: psycopg.Connection[Any]) -> None:
             ):
                 conn.rollback()
             conn.execute("RESET ALL; SET ROLE veltrix_auth;")
+            if (
+                hasattr(conn, "info")
+                and conn.info.transaction_status != psycopg.pq.TransactionStatus.IDLE
+                and hasattr(conn, "commit")
+                and callable(conn.commit)
+            ):
+                conn.commit()
+            if (
+                hasattr(conn, "info")
+                and conn.info.transaction_status != psycopg.pq.TransactionStatus.IDLE
+            ):
+                raise psycopg.ProgrammingError(
+                    f"reset_auth_connection failed to leave connection in IDLE state "
+                    f"(status={conn.info.transaction_status.name})."
+                )
         except Exception as exc:
             safe_msg = sanitize_db_error(exc)
             logger.warning("Error during auth connection pool reset: %s", safe_msg)

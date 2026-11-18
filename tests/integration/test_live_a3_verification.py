@@ -256,9 +256,13 @@ def test_live_organization_creation_atomicity(
     if not app_url:
         pytest.skip("VELTRIX_DATABASE_URL required for org creation test")
 
+    owner_mgr = PostgresConnectionManager(TEST_PG_URL, expected_role=None, min_size=1, max_size=2)
+    owner_mgr.initialize()
+
     app_mgr = PostgresConnectionManager(app_url, min_size=1, max_size=2)
     app_mgr.initialize()
 
+    owner_user_repo = PgUserRepository(owner_mgr)
     user_repo = PgUserRepository(app_mgr)
     org_repo = PgOrganizationRepository(app_mgr)
     membership_repo = PgMembershipRepository(app_mgr)
@@ -277,8 +281,8 @@ def test_live_organization_creation_atomicity(
     )
 
     try:
-        # Create creator user
-        creator = user_repo.create(
+        # Create creator user using owner privileges to persist initial credentials under V005
+        creator = owner_user_repo.create(
             email=f"owner_{uuid.uuid4().hex[:8]}@example.com",
             password_hash=hash_password("SecurePass123!"),
             full_name="Live Owner",
@@ -327,3 +331,4 @@ def test_live_organization_creation_atomicity(
                 assert failing_slug not in child.name
     finally:
         app_mgr.close()
+        owner_mgr.close()
