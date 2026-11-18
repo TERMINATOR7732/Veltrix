@@ -207,12 +207,12 @@ def test_live_security_definer_function_boundaries() -> None:
         with pytest.raises(psycopg.errors.InsufficientPrivilege), app_mgr.transaction() as tx:
             tx.execute("SELECT public.veltrix_auth_challenge_request(%s);", (str(uuid.uuid4()),))
 
-        # 4. veltrix_app cannot select from auth_challenges or auth_sessions tables
+        # 4. veltrix_app cannot select from auth_login_challenges or sessions tables
         with pytest.raises(psycopg.errors.InsufficientPrivilege), app_mgr.transaction() as tx:
-            tx.execute("SELECT count(*) FROM auth_challenges;")
+            tx.execute("SELECT count(*) FROM auth_login_challenges;")
 
         with pytest.raises(psycopg.errors.InsufficientPrivilege), app_mgr.transaction() as tx:
-            tx.execute("SELECT count(*) FROM auth_sessions;")
+            tx.execute("SELECT count(*) FROM sessions;")
     finally:
         owner_mgr.close()
         auth_mgr.close()
