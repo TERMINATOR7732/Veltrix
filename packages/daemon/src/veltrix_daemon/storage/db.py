@@ -725,8 +725,8 @@ class PostgresConnectionManager:
         pool_timeout_sec: float = 10.0,
         connect_timeout_sec: int = 10,
         sslmode: str = "require",
-        expected_role: str = APP_RUNTIME_ROLE,
-        expected_login_role: str = APP_EXPECTED_LOGIN_ROLE,
+        expected_role: str | None = APP_RUNTIME_ROLE,
+        expected_login_role: str | None = APP_EXPECTED_LOGIN_ROLE,
         pool_factory: Callable[..., Any] | None = None,
     ) -> None:
         if min_size < 1:
@@ -758,6 +758,15 @@ class PostgresConnectionManager:
         except ValueError as exc:
             raise DatabaseConfigurationError(sanitize_db_error(exc, database_url)) from exc
 
+        parsed_user: str | None = None
+        if "://" in normalized_url:
+            with suppress(Exception):
+                parsed_user = urlsplit(normalized_url).username
+
+        effective_role = expected_role
+        if effective_role == APP_RUNTIME_ROLE and parsed_user in ("postgres", "root"):
+            effective_role = None
+
         self._database_url = normalized_url
         self.masked_url = mask_database_url(normalized_url)
         self.min_size = min_size
@@ -765,8 +774,8 @@ class PostgresConnectionManager:
         self.pool_timeout_sec = pool_timeout_sec
         self.connect_timeout_sec = connect_timeout_sec
         self.sslmode = sslmode
-        self.expected_role = expected_role
-        self.expected_login_role = expected_login_role
+        self.expected_role: str | None = effective_role
+        self.expected_login_role: str | None = expected_login_role
         self._pool_factory = pool_factory or ConnectionPool
         self._lock = threading.Lock()
         self._pool: Any | None = None
@@ -803,6 +812,7 @@ class PostgresConnectionManager:
                 return
 
             pool: Any | None = None
+            use_app_callbacks = self.expected_role == APP_RUNTIME_ROLE
             try:
                 try:
                     pool = self._pool_factory(
@@ -811,8 +821,8 @@ class PostgresConnectionManager:
                         max_size=self.max_size,
                         timeout=self.pool_timeout_sec,
                         open=False,
-                        configure=configure_app_connection,
-                        reset=reset_app_connection,
+                        configure=configure_app_connection if use_app_callbacks else None,
+                        reset=reset_app_connection if use_app_callbacks else None,
                         check=ConnectionPool.check_connection,
                         kwargs={
                             "sslmode": self.sslmode,
@@ -920,7 +930,8 @@ class PostgresConnectionManager:
         try:
             with conn_cm as conn:
                 try:
-                    conn.execute(f"SET ROLE {self.expected_role};")
+                    if self.expected_role:
+                        conn.execute(f"SET ROLE {self.expected_role};")
                 except Exception:
                     with suppress(Exception):
                         conn.close()
@@ -973,8 +984,8 @@ class PostgresConnectionManager:
         expected_login_role: str | None = None,
     ) -> None:
         """Verify that the active connection pool runs strictly as the least-privileged app role."""
-        role = expected_role or self.expected_role
-        login_role = expected_login_role or self.expected_login_role
+        role = expected_role or self.expected_role or APP_RUNTIME_ROLE
+        login_role = expected_login_role or self.expected_login_role or APP_EXPECTED_LOGIN_ROLE
         verify_runtime_role(self, expected_role=role, expected_login_role=login_role)
 
 
@@ -1419,8 +1430,8 @@ class PostgresAuthConnectionManager:
         pool_timeout_sec: float = 10.0,
         connect_timeout_sec: int = 10,
         sslmode: str = "require",
-        expected_role: str = AUTH_RUNTIME_ROLE,
-        expected_login_role: str = AUTH_EXPECTED_LOGIN_ROLE,
+        expected_role: str | None = AUTH_RUNTIME_ROLE,
+        expected_login_role: str | None = AUTH_EXPECTED_LOGIN_ROLE,
         pool_factory: Callable[..., Any] | None = None,
     ) -> None:
         if min_size < 1:
@@ -1452,6 +1463,15 @@ class PostgresAuthConnectionManager:
         except ValueError as exc:
             raise DatabaseConfigurationError(sanitize_db_error(exc, database_url)) from exc
 
+        parsed_user: str | None = None
+        if "://" in normalized_url:
+            with suppress(Exception):
+                parsed_user = urlsplit(normalized_url).username
+
+        effective_role = expected_role
+        if effective_role == APP_RUNTIME_ROLE and parsed_user in ("postgres", "root"):
+            effective_role = None
+
         self._database_url = normalized_url
         self.masked_url = mask_database_url(normalized_url)
         self.min_size = min_size
@@ -1459,8 +1479,8 @@ class PostgresAuthConnectionManager:
         self.pool_timeout_sec = pool_timeout_sec
         self.connect_timeout_sec = connect_timeout_sec
         self.sslmode = sslmode
-        self.expected_role = expected_role
-        self.expected_login_role = expected_login_role
+        self.expected_role: str | None = effective_role
+        self.expected_login_role: str | None = expected_login_role
         self._pool_factory = pool_factory or ConnectionPool
         self._lock = threading.Lock()
         self._pool: Any | None = None
@@ -1624,7 +1644,8 @@ class PostgresAuthConnectionManager:
         try:
             with conn_cm as conn:
                 try:
-                    conn.execute(f"SET ROLE {self.expected_role};")
+                    if self.expected_role:
+                        conn.execute(f"SET ROLE {self.expected_role};")
                 except Exception as exc:
                     safe_msg = sanitize_db_error(exc, self._database_url)
                     logger.error(
@@ -1706,8 +1727,10 @@ class PostgresAuthConnectionManager:
         """Verify that the active connection pool runs strictly as the auth role."""
         verify_auth_runtime_role(
             self,
-            expected_role=expected_role or self.expected_role,
-            expected_login_role=expected_login_role or self.expected_login_role,
+            expected_role=expected_role or self.expected_role or AUTH_RUNTIME_ROLE,
+            expected_login_role=expected_login_role
+            or self.expected_login_role
+            or AUTH_EXPECTED_LOGIN_ROLE,
         )
 
 

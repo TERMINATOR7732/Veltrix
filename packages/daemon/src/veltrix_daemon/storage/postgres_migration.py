@@ -529,6 +529,7 @@ def create_migration_connection_manager(
         min_size=1,
         max_size=2,
         sslmode=sslmode,
+        expected_role=None,
     )
 
 

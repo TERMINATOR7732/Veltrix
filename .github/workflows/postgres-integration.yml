@@ -120,7 +120,7 @@ jobs:
           from veltrix_daemon.storage.db import PostgresConnectionManager
           from veltrix_daemon.storage.postgres_migration import run_postgres_migrations, POSTGRES_MIGRATIONS_DIR
           url = os.environ['VELTRIX_TEST_POSTGRES_URL']
-          mgr = PostgresConnectionManager(url)
+          mgr = PostgresConnectionManager(url, expected_role=None)
           mgr.initialize()
           try:
               applied = run_postgres_migrations(mgr, POSTGRES_MIGRATIONS_DIR)
@@ -138,7 +138,7 @@ jobs:
           url = os.environ['VELTRIX_TEST_POSTGRES_URL']
           app_pw = os.environ['VELTRIX_APP_PASSWORD']
           auth_pw = os.environ['VELTRIX_AUTH_PASSWORD']
-          mgr = PostgresConnectionManager(url)
+          mgr = PostgresConnectionManager(url, expected_role=None)
           mgr.initialize()
           try:
               provision_app_role_login(mgr, app_pw, role_name=APP_RUNTIME_ROLE)
@@ -182,7 +182,7 @@ jobs:
           auth_url = os.environ['VELTRIX_AUTH_DATABASE_URL']
           
           # 1. Verify schema is clean at version 5
-          owner_mgr = PostgresConnectionManager(owner_url)
+          owner_mgr = PostgresConnectionManager(owner_url, expected_role=None)
           owner_mgr.initialize()
           try:
               status = inspect_migration_status(owner_mgr, POSTGRES_MIGRATIONS_DIR, check_db=True)
