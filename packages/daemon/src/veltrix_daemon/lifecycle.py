@@ -25,14 +25,18 @@ def is_pid_running(pid: int) -> bool:
         return False
     try:
         if sys.platform == "win32":
-            # On Windows, OpenProcess checks process existence
+            # On Windows, OpenProcess and GetExitCodeProcess check active status
             import ctypes
+            from ctypes import wintypes
 
             kernel32 = ctypes.windll.kernel32
             process = kernel32.OpenProcess(0x0400, False, pid)  # PROCESS_QUERY_INFORMATION
             if process:
+                exit_code = wintypes.DWORD()
+                success = kernel32.GetExitCodeProcess(process, ctypes.byref(exit_code))
                 kernel32.CloseHandle(process)
-                return True
+                # STILL_ACTIVE = 259 (0x0103)
+                return bool(success and exit_code.value == 259)
             return False
         else:
             os.kill(pid, 0)
@@ -107,17 +111,180 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Startup Gate 2: Acquire PID lock & clean stale lockfiles
     acquire_pid_lock(settings.pid_file)
 
-    # Startup Gate 3: Initialize readiness state
-    app.state.is_alive = True
-    app.state.is_ready = True
-    logger.info("Veltrix Daemon startup complete. Application is READY.")
+    from veltrix_daemon.storage.db import (
+        DatabaseBackend,
+        DatabaseManager,
+        DatabaseProvider,
+        create_auth_database_provider,
+        create_database_provider,
+        select_database_backend,
+    )
 
+    db_provider: DatabaseProvider | None = None
+    auth_db_provider: Any | None = None
     try:
+        backend = select_database_backend(settings)
+        if backend == DatabaseBackend.SQLITE:
+            settings.sqlite_path.parent.mkdir(parents=True, exist_ok=True)
+
+        # Startup Gate 3: Initialize Database Provider (SQLite or PostgreSQL pool)
+        existing_provider: Any = getattr(app.state, "db_provider", None)
+        if existing_provider is not None:
+            db_provider = existing_provider
+            assert db_provider is not None
+            if not db_provider.is_initialized:
+                db_provider.initialize()
+        else:
+            db_provider = create_database_provider(settings)
+            db_provider.initialize()
+            app.state.db_provider = db_provider
+
+        app.state.db_backend = db_provider.backend
+
+        if isinstance(db_provider, DatabaseManager):
+            app.state.db = db_provider
+            from veltrix_daemon.security.repositories import (
+                AuditRepository,
+                MembershipRepository,
+                OrganizationRepository,
+                SessionRepository,
+                UserRepository,
+            )
+            from veltrix_daemon.security.services import AuthService
+            from veltrix_daemon.storage.migration import run_migrations
+
+            applied = run_migrations(db_provider)
+            if applied:
+                logger.info("Database migrations applied successfully: %s", applied)
+
+            # Startup Gate 4: Bootstrap Default Admin User & Organization (SQLite)
+            auth_service = AuthService(
+                db=db_provider,
+                user_repo=UserRepository(db_provider),
+                org_repo=OrganizationRepository(db_provider),
+                membership_repo=MembershipRepository(db_provider),
+                session_repo=SessionRepository(db_provider),
+                audit_repo=AuditRepository(db_provider),
+                data_dir=settings.data_dir,
+                idle_timeout_hours=settings.session_idle_hours,
+                max_lifetime_hours=settings.session_max_hours,
+            )
+            try:
+                auth_service.bootstrap_admin(
+                    email=settings.bootstrap_admin_email,
+                    password=settings.bootstrap_admin_password,
+                    full_name="Platform Administrator",
+                    org_name=settings.bootstrap_admin_org,
+                    org_slug=settings.bootstrap_admin_org_slug,
+                )
+            except Exception as exc:
+                logger.warning("Admin bootstrap skipped or failed: %s", exc)
+
+            # Startup Gate 5: Ingestion Crash Recovery Scanner (SQLite)
+            try:
+                from veltrix_daemon.ingestion.repositories import (
+                    BillingImportRepository,
+                    IngestionCheckpointRepository,
+                )
+                from veltrix_daemon.ingestion.resilience import IngestionRecoveryManager
+
+                recovery_mgr = IngestionRecoveryManager(
+                    import_repo=BillingImportRepository(db_provider),
+                    checkpoint_repo=IngestionCheckpointRepository(db_provider),
+                    staging_root=settings.data_dir / "organizations",
+                )
+                recovered = recovery_mgr.recover_interrupted_imports()
+                if recovered:
+                    logger.info(
+                        "Startup crash recovery: cleanly recovered %d interrupted imports",
+                        len(recovered),
+                    )
+            except Exception as exc:
+                logger.warning("Startup crash recovery scan encountered warning: %s", exc)
+        else:
+            app.state.db = None
+            # Startup Gate 3b: PostgreSQL Runtime Role Verification (PR A3.1)
+            # Asserts that the connected session runs strictly as the least-privileged
+            # runtime role 'veltrix_app' and has neither superuser nor BYPASSRLS privileges.
+            if hasattr(db_provider, "verify_runtime_role"):
+                db_provider.verify_runtime_role()
+
+            # Startup Gate 3c: PostgreSQL Authentication Connection Pool (PR A3.2 / PR A3.2.2)
+            # Dedicated pool for identity & session minting under role 'veltrix_auth'.
+            # F-02: Mandatory fail-closed across all modes (development, test, production).
+            if not settings.auth_database_url:
+                from veltrix_daemon.storage.db import DatabaseConfigurationError
+
+                raise DatabaseConfigurationError(
+                    "PostgreSQL startup violation: Dedicated authentication provider "
+                    "(VELTRIX_AUTH_DATABASE_URL) is mandatory whenever PostgreSQL database "
+                    "backend is active across all environment modes."
+                )
+
+            existing_auth_provider: Any = getattr(app.state, "auth_db_provider", None)
+            if existing_auth_provider is not None:
+                auth_db_provider = existing_auth_provider
+                if not auth_db_provider.is_initialized:
+                    auth_db_provider.initialize()
+            else:
+                auth_db_provider = create_auth_database_provider(settings)
+                if auth_db_provider is None:
+                    from veltrix_daemon.storage.db import DatabaseConfigurationError
+
+                    raise DatabaseConfigurationError(
+                        "PostgreSQL authentication provider could not be created; fail closed."
+                    )
+                auth_db_provider.initialize()
+                app.state.auth_db_provider = auth_db_provider
+
+            if auth_db_provider is not None and hasattr(auth_db_provider, "verify_runtime_role"):
+                auth_db_provider.verify_runtime_role()
+
+            logger.info(
+                "PostgreSQL connection pools active and runtime roles verified "
+                "(app='veltrix_app', auth='veltrix_auth'); schema migrations "
+                "and repository binding are deferred to Stage A PR A2/A3."
+            )
+
+        # Startup Gate 6: Initialize readiness state
+        app.state.is_alive = True
+        app.state.is_ready = True
+        logger.info("Veltrix Daemon startup complete. Application is READY.")
+
         yield
     finally:
         # Graceful Shutdown Phase
         logger.info("Initiating graceful shutdown sequence...")
         app.state.is_ready = False
+
+        # Close DuckDB analytical connections
+        try:
+            from veltrix_daemon.analytics.connection import DuckDBConnectionManager
+
+            DuckDBConnectionManager.get_instance().close_all()
+        except Exception as d_exc:
+            logger.debug("DuckDB cleanup completed: %s", d_exc)
+
+        # Close authentication pool safely first
+        if auth_db_provider is not None:
+            try:
+                auth_db_provider.close()
+                logger.info("Authentication connection pool closed cleanly.")
+            except Exception as auth_exc:
+                logger.warning(
+                    "Authentication database provider cleanup encountered warning: %s",
+                    auth_exc,
+                )
+        app.state.auth_db_provider = None
+
+        # Close Database Provider / PostgreSQL connection pool cleanly second
+        if db_provider is not None:
+            try:
+                db_provider.close()
+            except Exception as db_exc:
+                logger.warning("Database provider cleanup encountered warning: %s", db_exc)
+        app.state.db_provider = None
+        app.state.db = None
 
         # Release PID lockfile
         release_pid_lock(settings.pid_file)

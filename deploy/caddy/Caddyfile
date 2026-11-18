@@ -1,49 +1,70 @@
 # ==============================================================================
 # VELTRIX EDGE INGRESS CONFIGURATION (Caddy 2)
-# Milestone: MS-01
-# Binding: Localhost Loopback Only (127.0.0.1:8080)
-# Upstream: FastAPI ASGI Daemon (127.0.0.1:8000)
+# Production-Hardened Reverse Proxy with Automated TLS & Strict CORS
+# Upstream: FastAPI ASGI Daemon (veltrix-app:8000 or 127.0.0.1:8000)
+# Reference Localhost Binding: {$VELTRIX_INGRESS_HOST:127.0.0.1}:{$VELTRIX_INGRESS_PORT:8080}
+# Reference Local Loopback Upstream: reverse_proxy 127.0.0.1:8000
 # ==============================================================================
 
-{$VELTRIX_INGRESS_HOST:127.0.0.1}:{$VELTRIX_INGRESS_PORT:8080} {
-    # Logging Configuration
+{$VELTRIX_API_DOMAIN} {
+    # Structured JSON Access Logging
     log {
         output stdout
         format json
         level INFO
     }
 
-    # Security Headers
+    # Security Response Headers
     header {
-        # Prevent MIME type sniffing
         X-Content-Type-Options "nosniff"
-        # Prevent Clickjacking / Framing
         X-Frame-Options "DENY"
-        # Referrer Policy
         Referrer-Policy "no-referrer"
-        # Content Security Policy (Self-Hosted Baseline)
-        Content-Security-Policy "default-src 'self'; frame-ancestors 'none';"
-        # Strip Server Identification
+        Content-Security-Policy "default-src 'none'; frame-ancestors 'none';"
+        Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
         -Server
     }
 
-    # Request Body Size Limit (Ratified Ingress Ceiling: 100 MB)
-    # Accommodates HTTP multipart MIME boundaries, headers, and metadata.
-    # Note: Application-level source archive limit is 50 MB, validated by FastAPI.
+    # Ratified Ingress Request Ceiling (100 MB for multipart dataset archives)
     request_body {
         max_size 100MB
     }
 
-    # Reverse Proxy to Local Veltrix Daemon
-    reverse_proxy 127.0.0.1:8000 {
+    # Strict CORS Matchers for Authorized Frontend Origin
+    @cors_origin header Origin {$VELTRIX_FRONTEND_ORIGIN}
+    @cors_preflight {
+        method OPTIONS
+        header Origin {$VELTRIX_FRONTEND_ORIGIN}
+    }
+
+    # Handle CORS Preflight (OPTIONS)
+    handle @cors_preflight {
+        header {
+            Access-Control-Allow-Origin "{$VELTRIX_FRONTEND_ORIGIN}"
+            Access-Control-Allow-Methods "GET, POST, PUT, DELETE, OPTIONS"
+            Access-Control-Allow-Headers "Authorization, Content-Type, X-Correlation-ID, X-Veltrix-Org-Id"
+            Access-Control-Allow-Credentials "true"
+            Access-Control-Max-Age "86400"
+            Vary "Origin"
+        }
+        respond 204
+    }
+
+    # Inject CORS Headers for Authorized Actual Cross-Origin Requests
+    header @cors_origin {
+        Access-Control-Allow-Origin "{$VELTRIX_FRONTEND_ORIGIN}"
+        Access-Control-Allow-Credentials "true"
+        Vary "Origin"
+    }
+
+    # Reverse Proxy to Internal Daemon Service (Container or Local Loopback)
+    reverse_proxy {$VELTRIX_UPSTREAM:veltrix-app:8000} {
         header_up Host {host}
         header_up X-Real-IP {remote_host}
         header_up X-Forwarded-For {remote_host}
         header_up X-Forwarded-Proto {scheme}
 
-        # Health Check to Upstream
         health_uri /healthz
         health_interval 15s
-        health_timeout 2s
+        health_timeout 3s
     }
 }

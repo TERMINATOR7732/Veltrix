@@ -12,6 +12,14 @@ from veltrix_daemon.config import Settings
 from veltrix_daemon.lifecycle import lifespan
 
 
+@pytest.fixture(autouse=True)
+def reset_rate_limiter() -> None:
+    """Reset rate limiter state before every test to prevent cross-test leakage."""
+    from veltrix_daemon.security.rate_limiter import default_auth_rate_limiter
+
+    default_auth_rate_limiter.reset()
+
+
 @pytest.fixture
 def temp_dir(tmp_path: Path) -> Path:
     """Provide a deterministic temporary directory for isolated file operations."""

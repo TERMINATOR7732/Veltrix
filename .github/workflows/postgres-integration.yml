@@ -1,0 +1,212 @@
+name: Veltrix Live PostgreSQL Verification
+
+# Isolated, manual-only verification workflow for Milestone A3.
+# Strictly gated on workflow_dispatch to prevent unmonitored or automated execution.
+# Provisions an ephemeral PostgreSQL 16 service container, enforces fail-closed
+# disposability guards, applies migrations V001..V005, provisions least-privilege
+# runtime roles, and executes the complete live PostgreSQL verification suite.
+
+on:
+  workflow_dispatch:
+    inputs:
+      reason:
+        description: "Reason for manual live PostgreSQL verification run"
+        required: false
+        default: "Milestone A3 live PostgreSQL verification"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: veltrix-live-postgres-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify-live-postgres:
+    name: Live PostgreSQL 16 Integration Verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: veltrix_ephemeral_init_pass
+          POSTGRES_DB: veltrix_a3_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies from locked requirements
+        run: |
+          python -m pip install --upgrade pip
+          pip install --require-hashes -r requirements.lock
+          pip install --no-deps -e .
+
+      - name: Enable TLS on PostgreSQL Service Container
+        run: |
+          CONTAINER_ID=$(docker ps --filter "ancestor=postgres:16-alpine" -q | head -n 1)
+          if [ -z "$CONTAINER_ID" ]; then
+            echo "ERROR: PostgreSQL service container not found!"
+            exit 1
+          fi
+          docker exec "$CONTAINER_ID" sh -c "
+            apk add --no-cache openssl
+            openssl req -new -x509 -days 365 -nodes -text \
+              -out /var/lib/postgresql/data/server.crt \
+              -keyout /var/lib/postgresql/data/server.key \
+              -subj '/CN=localhost'
+            chown postgres:postgres /var/lib/postgresql/data/server.crt /var/lib/postgresql/data/server.key
+            chmod 600 /var/lib/postgresql/data/server.key
+          "
+          docker exec -u postgres "$CONTAINER_ID" psql -U postgres -d veltrix_a3_test -v ON_ERROR_STOP=1 \
+            -c "ALTER SYSTEM SET ssl = on; SELECT pg_reload_conf();"
+
+      - name: Generate Ephemeral Passwords & Provenance Token
+        run: |
+          PROVENANCE_TOKEN="veltrix_ci_run_${{ github.run_id }}_${{ github.run_attempt }}"
+          echo "VELTRIX_CI_PROVENANCE_TOKEN=$PROVENANCE_TOKEN" >> $GITHUB_ENV
+
+          # Generate strong ephemeral passwords
+          ADMIN_PW="Adm_$(openssl rand -hex 12)_Aa1!"
+          APP_PW="App_$(openssl rand -hex 12)_Aa1!"
+          AUTH_PW="Auth_$(openssl rand -hex 12)_Aa1!"
+
+          # Mask all passwords in GitHub Actions logs
+          echo "::add-mask::$ADMIN_PW"
+          echo "::add-mask::$APP_PW"
+          echo "::add-mask::$AUTH_PW"
+
+          # Update postgres user password in service container using direct stdin execution (FIND-A3-REV-03)
+          CONTAINER_ID=$(docker ps --filter "ancestor=postgres:16-alpine" -q | head -n 1)
+          echo "ALTER USER postgres WITH PASSWORD '$ADMIN_PW';" | \
+            docker exec -i -u postgres "$CONTAINER_ID" psql -U postgres -d veltrix_a3_test -v ON_ERROR_STOP=1
+
+          echo "VELTRIX_TEST_POSTGRES_URL=postgresql://postgres:${ADMIN_PW}@localhost:5432/veltrix_a3_test?sslmode=require" >> $GITHUB_ENV
+          echo "VELTRIX_APP_PASSWORD=$APP_PW" >> $GITHUB_ENV
+          echo "VELTRIX_AUTH_PASSWORD=$AUTH_PW" >> $GITHUB_ENV
+          echo "VELTRIX_DATABASE_URL=postgresql://veltrix_app:${APP_PW}@localhost:5432/veltrix_a3_test?sslmode=require" >> $GITHUB_ENV
+          echo "VELTRIX_AUTH_DATABASE_URL=postgresql://veltrix_auth:${AUTH_PW}@localhost:5432/veltrix_a3_test?sslmode=require" >> $GITHUB_ENV
+
+      - name: Enforce Disposable Database Fail-Closed Safety Guards
+        run: |
+          python scripts/verify_disposable_postgres.py --enforce-all
+
+      - name: Apply V001..V005 Migrations as Owner
+        run: |
+          python -c "
+          from veltrix_daemon.storage.db import PostgresConnectionManager
+          from veltrix_daemon.storage.postgres_migration import run_postgres_migrations, POSTGRES_MIGRATIONS_DIR
+          import os
+          url = os.environ['VELTRIX_TEST_POSTGRES_URL']
+          mgr = PostgresConnectionManager(url)
+          mgr.initialize()
+          try:
+              applied = run_postgres_migrations(mgr, POSTGRES_MIGRATIONS_DIR)
+              print(f'Applied {len(applied)} migrations: {[r.version for r in applied]}')
+          finally:
+              mgr.close()
+          "
+
+      - name: Provision Dedicated Runtime and Authentication Roles
+        run: |
+          python -c "
+          from veltrix_daemon.storage.db import PostgresConnectionManager
+          from veltrix_daemon.storage.postgres_migration import provision_app_role_login
+          from veltrix_daemon.storage.db import APP_RUNTIME_ROLE, AUTH_RUNTIME_ROLE
+          import os
+          url = os.environ['VELTRIX_TEST_POSTGRES_URL']
+          app_pw = os.environ['VELTRIX_APP_PASSWORD']
+          auth_pw = os.environ['VELTRIX_AUTH_PASSWORD']
+          mgr = PostgresConnectionManager(url)
+          mgr.initialize()
+          try:
+              provision_app_role_login(mgr, app_pw, role_name=APP_RUNTIME_ROLE)
+              print('Provisioned veltrix_app with SCRAM-SHA-256 verifier.')
+              provision_app_role_login(mgr, auth_pw, role_name=AUTH_RUNTIME_ROLE)
+              print('Provisioned veltrix_auth with SCRAM-SHA-256 verifier.')
+          finally:
+              mgr.close()
+          "
+
+      - name: Verify Live PostgreSQL Gating Active
+        run: |
+          python -c "
+          import os
+          assert os.environ.get('VELTRIX_TEST_POSTGRES_URL'), 'VELTRIX_TEST_POSTGRES_URL is missing'
+          assert os.environ.get('VELTRIX_DATABASE_URL'), 'VELTRIX_DATABASE_URL is missing'
+          assert os.environ.get('VELTRIX_AUTH_DATABASE_URL'), 'VELTRIX_AUTH_DATABASE_URL is missing'
+          print('Preflight active: live test environment fully configured.')
+          "
+
+      - name: Execute Live PostgreSQL Connection & Pool Tests
+        run: |
+          pytest -v tests/integration/test_postgres_connection_integration.py
+
+      - name: Execute Live PostgreSQL A3 Security Boundary Verification Suite
+        run: |
+          pytest -v tests/integration/test_live_a3_verification.py
+
+      - name: Execute Live PostgreSQL Migration & RLS Isolation Tests
+        run: |
+          pytest -v tests/integration/test_postgres_migrations_integration.py
+
+      - name: Verify Post-Migration Database & Role Health (FIND-A3-REV-01)
+        run: |
+          python -c "
+          from veltrix_daemon.storage.db import PostgresConnectionManager, APP_RUNTIME_ROLE, AUTH_RUNTIME_ROLE
+          from veltrix_daemon.storage.postgres_migration import inspect_migration_status, POSTGRES_MIGRATIONS_DIR
+          import os
+          owner_url = os.environ['VELTRIX_TEST_POSTGRES_URL']
+          app_url = os.environ['VELTRIX_DATABASE_URL']
+          auth_url = os.environ['VELTRIX_AUTH_DATABASE_URL']
+          
+          # 1. Verify schema is clean at version 5
+          owner_mgr = PostgresConnectionManager(owner_url)
+          owner_mgr.initialize()
+          try:
+              status = inspect_migration_status(owner_mgr, POSTGRES_MIGRATIONS_DIR, check_db=True)
+              assert status.is_clean, f'Migrations not clean: {status}'
+              assert [r.version for r in status.applied] == [1, 2, 3, 4, 5], f'Expected versions 1..5: {status.applied}'
+          finally:
+              owner_mgr.close()
+          
+          # 2. Verify veltrix_app can authenticate and query
+          app_mgr = PostgresConnectionManager(app_url)
+          app_mgr.initialize()
+          try:
+              with app_mgr.transaction() as tx:
+                  assert tx.fetchone('SELECT current_user;')[0] == APP_RUNTIME_ROLE
+          finally:
+              app_mgr.close()
+          
+          # 3. Verify veltrix_auth can authenticate and query
+          auth_mgr = PostgresConnectionManager(auth_url)
+          auth_mgr.initialize()
+          try:
+              with auth_mgr.transaction() as tx:
+                  assert tx.fetchone('SELECT current_user;')[0] == AUTH_RUNTIME_ROLE
+          finally:
+              auth_mgr.close()
+          
+          print('Post-migration health check PASSED: database schema is at V005 and all runtime roles are valid.')
+          "
+
+      - name: Execute SQLite Regression Tests (Parity Check)
+        run: |
+          pytest -v tests/unit/test_a3_security_remediation.py tests/unit/test_security_services.py tests/unit/test_storage_foundation.py

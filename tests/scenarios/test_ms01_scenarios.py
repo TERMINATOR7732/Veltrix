@@ -149,7 +149,13 @@ async def test_scenario_scn_p07_005_healthz_response() -> None:
 async def test_scenario_scn_p07_2_001_non_localhost_ingress_rejection() -> None:
     """SCN-P07-2-001: Verify direct non-localhost ingress is blocked with HTTP 403."""
     # Test in production environment mode where external IP block is enforced
-    settings = Settings(env="production", host="127.0.0.1")
+    settings = Settings(
+        env="production",
+        host="127.0.0.1",
+        master_key_secret="p" * 32,
+        jwt_secret="j" * 32,
+        bootstrap_admin_password="ProductionAdminSecret2026!",
+    )
     app = create_app(settings)
 
     async with (

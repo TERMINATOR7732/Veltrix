@@ -1,7 +1,8 @@
 # ==============================================================================
 # VELTRIX DOCKER COMPOSE APPLIANCE DEFINITION
-# Preserves container compatibility for future packaging milestones.
-# Localhost-only port binding enforced by default.
+# Production-Hardened Multi-Container Architecture (FastAPI Daemon + Caddy Edge)
+# Persistent Storage Architecture: /data (Operator-Supplied Host/Block-Volume Mount)
+# Network Architecture: Isolated Bridge (172.28.0.0/24) with Caddy Public Edge Ingress
 # ==============================================================================
 
 version: "3.8"
@@ -22,9 +23,22 @@ services:
       - VELTRIX_HOST=0.0.0.0
       - VELTRIX_PORT=8000
       - VELTRIX_DATA_DIR=/data
-      - VELTRIX_PROFILE=standard
+      - VELTRIX_SQLITE_PATH=/data/veltrix.db
+      - VELTRIX_LAKEHOUSE_DIR=/data/lakehouse
+      # Ingress allowlist narrowed strictly to container loopback and the dedicated Caddy network
+      - VELTRIX_ALLOWED_INGRESS_HOSTS=127.0.0.1,::1,172.28.0.0/24
+      - VELTRIX_PROFILE=${VELTRIX_PROFILE:-standard}
+      # Production Secrets (Supplied via operator host environment or secure untracked .env)
+      - VELTRIX_MASTER_KEY_SECRET=${VELTRIX_MASTER_KEY_SECRET:?VELTRIX_MASTER_KEY_SECRET must be set to a 256-bit secret}
+      - VELTRIX_JWT_SECRET=${VELTRIX_JWT_SECRET:?VELTRIX_JWT_SECRET must be set to a 256-bit secret}
+      - VELTRIX_BOOTSTRAP_ADMIN_PASSWORD=${VELTRIX_BOOTSTRAP_ADMIN_PASSWORD:?VELTRIX_BOOTSTRAP_ADMIN_PASSWORD must be configured}
+      - VELTRIX_BOOTSTRAP_ADMIN_EMAIL=${VELTRIX_BOOTSTRAP_ADMIN_EMAIL:?VELTRIX_BOOTSTRAP_ADMIN_EMAIL must be configured}
     volumes:
-      - veltrix_data:/data
+      # Independent persistent volume for application state and analytics store.
+      # Operator must mount their independent OCI block volume on the host first,
+      # then set VELTRIX_DATA_MOUNT to that host directory (e.g. /mnt/veltrix-data).
+      - ${VELTRIX_DATA_MOUNT:?VELTRIX_DATA_MOUNT must be set to the host directory of the mounted persistent block volume}:/data
+      # Ephemeral writable temporary filesystem
       - veltrix_tmp:/tmp
     networks:
       - veltrix-net
@@ -39,12 +53,21 @@ services:
     image: caddy:2.8-alpine
     container_name: veltrix-proxy
     restart: unless-stopped
+    environment:
+      # Ingress domain and strict CORS origin placeholders (Explicitly required in production)
+      - VELTRIX_API_DOMAIN=${VELTRIX_API_DOMAIN:?VELTRIX_API_DOMAIN must be set to the public API domain (e.g. veltrix.duckdns.org)}
+      - VELTRIX_FRONTEND_ORIGIN=${VELTRIX_FRONTEND_ORIGIN:?VELTRIX_FRONTEND_ORIGIN must be set to the authorized frontend origin (e.g. https://veltrix.vercel.app)}
+      - VELTRIX_UPSTREAM=veltrix-app:8000
     ports:
-      # Bound strictly to loopback interface (127.0.0.1) on host
-      - "127.0.0.1:8080:8080"
+      # Inbound HTTP (ACME HTTP-01 challenge and HTTP->HTTPS automatic redirect)
+      - "${VELTRIX_HTTP_PORT:-80}:80"
+      # Inbound HTTPS (TLS edge termination)
+      - "${VELTRIX_HTTPS_PORT:-443}:443"
     volumes:
       - ../caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      # Persistent ACME certificates, private keys, and OCSP staples
       - caddy_data:/data
+      # Autosave configuration state
       - caddy_config:/config
     networks:
       - veltrix-net
@@ -54,14 +77,18 @@ services:
 networks:
   veltrix-net:
     driver: bridge
-    internal: false
+    ipam:
+      driver: default
+      config:
+        - subnet: 172.28.0.0/24
 
 volumes:
-  veltrix_data:
-    driver: local
+  # Ephemeral scratch volume for temporary files
   veltrix_tmp:
     driver: local
+  # Caddy TLS certificate store (Prevents ACME rate limit exhaustion across restarts)
   caddy_data:
     driver: local
+  # Caddy dynamic configuration store
   caddy_config:
     driver: local

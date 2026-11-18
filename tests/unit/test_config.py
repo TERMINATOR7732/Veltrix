@@ -52,6 +52,9 @@ def test_env_variable_overrides() -> None:
         "VELTRIX_PORT": "9000",
         "VELTRIX_MAX_BODY_SIZE_MB": "200",
         "VELTRIX_LOG_LEVEL": "WARNING",
+        "VELTRIX_MASTER_KEY_SECRET": "a" * 32,
+        "VELTRIX_JWT_SECRET": "b" * 32,
+        "VELTRIX_BOOTSTRAP_ADMIN_PASSWORD": "ProductionAdminSecret2026!",
     }
     with patch.dict(os.environ, env_vars):
         settings = Settings()
@@ -78,3 +81,16 @@ def test_get_settings_cached() -> None:
     s1 = get_settings()
     s2 = get_settings()
     assert s1 is s2
+
+
+def test_allowed_ingress_hosts_configuration() -> None:
+    """Verify default and overridden allowed_ingress_hosts."""
+    default_settings = Settings()
+    assert "127.0.0.1" in default_settings.allowed_ingress_hosts
+    assert "::1" in default_settings.allowed_ingress_hosts
+    assert "localhost" in default_settings.allowed_ingress_hosts
+
+    with patch.dict(os.environ, {"VELTRIX_ALLOWED_INGRESS_HOSTS": "10.0.0.0/8,172.16.0.0/12"}):
+        custom_settings = Settings()
+        assert "172.16.0.0/12" in custom_settings.allowed_ingress_hosts
+        assert "10.0.0.0/8" in custom_settings.allowed_ingress_hosts
