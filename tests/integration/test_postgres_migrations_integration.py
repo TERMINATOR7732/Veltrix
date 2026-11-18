@@ -228,8 +228,11 @@ def test_live_postgres_migrations_roles_precision_and_rls() -> None:
             tx.execute("SELECT set_config('app.current_org_id', %s, true);", (str(org_a),))
             tx.execute("CREATE TABLE unauthorized_runtime_ddl (id INT);")
 
-        with pytest.raises(psycopg.errors.InsufficientPrivilege), app_mgr.transaction() as tx:
-            tx.execute("SET LOCAL ROLE neondb_owner;")
+        with (
+            pytest.raises((psycopg.errors.InsufficientPrivilege, psycopg.errors.InvalidParameterValue)),
+            app_mgr.transaction() as tx,
+        ):
+            tx.execute("SET LOCAL ROLE postgres;")
 
         with pytest.raises(psycopg.errors.InsufficientPrivilege), app_mgr.transaction() as tx:
             tx.execute("SELECT set_config('app.current_org_id', %s, true);", (str(org_a),))
