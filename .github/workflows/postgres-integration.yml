@@ -175,7 +175,12 @@ jobs:
         run: |
           python - << 'EOF'
           import os
-          from veltrix_daemon.storage.db import PostgresConnectionManager, APP_RUNTIME_ROLE, AUTH_RUNTIME_ROLE
+          from veltrix_daemon.storage.db import (
+              PostgresConnectionManager,
+              PostgresAuthConnectionManager,
+              APP_RUNTIME_ROLE,
+              AUTH_RUNTIME_ROLE,
+          )
           from veltrix_daemon.storage.postgres_migration import inspect_migration_status, POSTGRES_MIGRATIONS_DIR
           owner_url = os.environ['VELTRIX_TEST_POSTGRES_URL']
           app_url = os.environ['VELTRIX_DATABASE_URL']
@@ -201,7 +206,7 @@ jobs:
               app_mgr.close()
           
           # 3. Verify veltrix_auth can authenticate and query
-          auth_mgr = PostgresConnectionManager(auth_url)
+          auth_mgr = PostgresAuthConnectionManager(auth_url)
           auth_mgr.initialize()
           try:
               with auth_mgr.transaction() as tx:

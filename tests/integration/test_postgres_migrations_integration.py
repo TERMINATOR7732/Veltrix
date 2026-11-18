@@ -21,6 +21,7 @@ import pytest
 from veltrix_daemon.storage.db import (
     APP_RUNTIME_ROLE,
     AUTH_RUNTIME_ROLE,
+    PostgresAuthConnectionManager,
     PostgresConnectionManager,
 )
 from veltrix_daemon.storage.postgres_migration import (
@@ -56,7 +57,7 @@ def _make_app_url_from_owner(owner_url: str, app_password: str) -> str:
 
 def test_live_postgres_migrations_roles_precision_and_rls() -> None:
     """Verify V001..V004 apply, composite FKs, SCRAM login, NUMERIC(38,20), RLS & rollback."""
-    owner_mgr = PostgresConnectionManager(TEST_PG_URL, min_size=1, max_size=2)
+    owner_mgr = PostgresConnectionManager(TEST_PG_URL, expected_role=None, min_size=1, max_size=2)
     owner_mgr.initialize()
     app_password = f"VeltrixTest_{uuid.uuid4().hex}_Aa1!"
     app_mgr: PostgresConnectionManager | None = None
@@ -117,18 +118,18 @@ def test_live_postgres_migrations_roles_precision_and_rls() -> None:
         # Default-deny: unset app.current_org_id yields 0 rows & rejects writes
         with app_mgr.transaction() as tx:
             assert tx.fetchall("SELECT id FROM financial_records;") == []
-            with pytest.raises(psycopg.errors.InsufficientPrivilege):
-                tx.execute(
-                    "INSERT INTO sources (id, org_id, source_type, external_id, name) "
-                    "VALUES (%s, %s, 'AWS', 'ext-deny', 'Deny Source');",
-                    (uuid.uuid4(), org_a),
-                )
+
+        with pytest.raises(psycopg.errors.InsufficientPrivilege), app_mgr.transaction() as tx:
+            tx.execute(
+                "INSERT INTO sources (id, org_id, source_type, external_id, name) "
+                "VALUES (%s, %s, 'AWS', 'ext-deny', 'Deny Source');",
+                (uuid.uuid4(), org_a),
+            )
 
         # Malformed UUID GUC must fail closed with SQLSTATE 22P02
-        with app_mgr.transaction() as tx:
+        with pytest.raises(psycopg.errors.InvalidTextRepresentation), app_mgr.transaction() as tx:
             tx.execute("SELECT set_config('app.current_org_id', %s, true);", ("not-a-uuid",))
-            with pytest.raises(psycopg.errors.InvalidTextRepresentation):
-                tx.fetchall("SELECT id FROM financial_records;")
+            tx.fetchall("SELECT id FROM financial_records;")
 
         # Tenant A context: write source, job, manifest, exact NUMERIC(38,20) record & audit entry
         with app_mgr.transaction() as tx:
@@ -193,12 +194,14 @@ def test_live_postgres_migrations_roles_precision_and_rls() -> None:
             assert tx.fetchall("SELECT id FROM financial_records;") == []
             tx.execute("UPDATE financial_records SET billed_cost = 0 WHERE id = %s;", (rec_a,))
             tx.execute("DELETE FROM financial_records WHERE id = %s;", (rec_a,))
-            with pytest.raises(psycopg.errors.InsufficientPrivilege):
-                tx.execute(
-                    "INSERT INTO sources (id, org_id, source_type, external_id, name) "
-                    "VALUES (%s, %s, 'AWS', 'cross', 'Cross Tenant');",
-                    (uuid.uuid4(), org_a),
-                )
+
+        with pytest.raises(psycopg.errors.InsufficientPrivilege), app_mgr.transaction() as tx:
+            tx.execute("SELECT set_config('app.current_org_id', %s, true);", (str(org_b),))
+            tx.execute(
+                "INSERT INTO sources (id, org_id, source_type, external_id, name) "
+                "VALUES (%s, %s, 'AWS', 'cross', 'Cross Tenant');",
+                (uuid.uuid4(), org_a),
+            )
 
         # Cross-tenant composite FK (org_a, job_b) must be rejected by V004 even if UUIDs exist
         with app_mgr.transaction() as tx:
@@ -207,31 +210,30 @@ def test_live_postgres_migrations_roles_precision_and_rls() -> None:
                 "SELECT billed_cost FROM financial_records WHERE id = %s;", (rec_a,)
             )
             assert still_intact == (exact_cost,)
-            with pytest.raises(psycopg.errors.ForeignKeyViolation):
-                tx.execute(
-                    """
-                    INSERT INTO dataset_manifests (
-                        id, org_id, import_id, version, parquet_object_key,
-                        checksum_sha256, row_count
-                    ) VALUES (%s, %s, %s, 99, 'cross/v99.parquet', 'sha256-x', 1);
-                    """,
-                    (uuid.uuid4(), org_a, job_b),
-                )
+
+        with pytest.raises(psycopg.errors.ForeignKeyViolation), app_mgr.transaction() as tx:
+            tx.execute("SELECT set_config('app.current_org_id', %s, true);", (str(org_a),))
+            tx.execute(
+                """
+                INSERT INTO dataset_manifests (
+                    id, org_id, import_id, version, parquet_object_key,
+                    checksum_sha256, row_count
+                ) VALUES (%s, %s, %s, 99, 'cross/v99.parquet', 'sha256-x', 1);
+                """,
+                (uuid.uuid4(), org_a, job_b),
+            )
 
         # Runtime privilege boundaries: no DDL, no SET ROLE, audit_ledger append-only
-        with app_mgr.transaction() as tx:
+        with pytest.raises(psycopg.errors.InsufficientPrivilege), app_mgr.transaction() as tx:
             tx.execute("SELECT set_config('app.current_org_id', %s, true);", (str(org_a),))
-            with pytest.raises(psycopg.errors.InsufficientPrivilege):
-                tx.execute("CREATE TABLE unauthorized_runtime_ddl (id INT);")
-        with (
-            app_mgr.transaction() as tx,
-            pytest.raises(psycopg.errors.InsufficientPrivilege),
-        ):
+            tx.execute("CREATE TABLE unauthorized_runtime_ddl (id INT);")
+
+        with pytest.raises(psycopg.errors.InsufficientPrivilege), app_mgr.transaction() as tx:
             tx.execute("SET LOCAL ROLE neondb_owner;")
-        with app_mgr.transaction() as tx:
+
+        with pytest.raises(psycopg.errors.InsufficientPrivilege), app_mgr.transaction() as tx:
             tx.execute("SELECT set_config('app.current_org_id', %s, true);", (str(org_a),))
-            with pytest.raises(psycopg.errors.InsufficientPrivilege):
-                tx.execute("DELETE FROM audit_ledger;")
+            tx.execute("DELETE FROM audit_ledger;")
 
         # Populated tenant data blocks destructive rollback
         with pytest.raises(UnsafeRollbackError):
@@ -253,7 +255,7 @@ def test_live_postgres_checksum_mismatch_rejected(tmp_path: Path) -> None:
     migrations_copy = tmp_path / "migrations"
     shutil.copytree(POSTGRES_MIGRATIONS_DIR, migrations_copy)
 
-    owner_mgr = PostgresConnectionManager(TEST_PG_URL, min_size=1, max_size=2)
+    owner_mgr = PostgresConnectionManager(TEST_PG_URL, expected_role=None, min_size=1, max_size=2)
     owner_mgr.initialize()
     try:
         run_postgres_migrations(owner_mgr, migrations_copy)
@@ -270,12 +272,28 @@ def test_live_postgres_checksum_mismatch_rejected(tmp_path: Path) -> None:
 
 def test_live_postgres_concurrent_migration_runners() -> None:
     """MIG-F01 / TEST-F01: Verify competing runners serialize via pg_advisory_xact_lock cleanly."""
-    owner_a = PostgresConnectionManager(TEST_PG_URL, min_size=1, max_size=2)
-    owner_b = PostgresConnectionManager(TEST_PG_URL, min_size=1, max_size=2)
+    owner_a = PostgresConnectionManager(TEST_PG_URL, expected_role=None, min_size=1, max_size=2)
+    owner_b = PostgresConnectionManager(TEST_PG_URL, expected_role=None, min_size=1, max_size=2)
     owner_a.initialize()
     owner_b.initialize()
 
     try:
+        # Clean up any leftover tenant data before rolling back
+        with owner_a.transaction() as tx:
+            for tbl in (
+                "audit_ledger",
+                "financial_records",
+                "dataset_manifests",
+                "ingestion_jobs",
+                "sources",
+                "organization_memberships",
+                "sessions",
+                "auth_login_challenges",
+                "users",
+                "organizations",
+            ):
+                tx.execute(f"TRUNCATE TABLE {tbl} CASCADE;")
+
         # Ensure baseline V001..V005 exist, then roll back U005..U003 to target_version=2.
         run_postgres_migrations(owner_a, POSTGRES_MIGRATIONS_DIR)
         rollback_postgres_migration(
@@ -284,6 +302,7 @@ def test_live_postgres_concurrent_migration_runners() -> None:
             migrations_dir=POSTGRES_MIGRATIONS_DIR,
             reason="concurrency test setup",
             allow_destructive=True,
+            force_drop_user_data=True,
         )
 
         barrier = threading.Barrier(2)
@@ -316,7 +335,7 @@ def test_live_migration_suite_leaves_runtime_roles_valid() -> None:
     veltrix_app and veltrix_auth are restored/verified with LOGIN capability
     and least-privilege catalog attributes.
     """
-    owner_mgr = PostgresConnectionManager(TEST_PG_URL, min_size=1, max_size=2)
+    owner_mgr = PostgresConnectionManager(TEST_PG_URL, expected_role=None, min_size=1, max_size=2)
     owner_mgr.initialize()
 
     app_pw = os.environ.get("VELTRIX_APP_PASSWORD", "VeltrixAppTestPass123!")
@@ -375,7 +394,7 @@ def test_live_migration_suite_leaves_runtime_roles_valid() -> None:
         auth_url = (
             f"postgresql://{AUTH_RUNTIME_ROLE}:{auth_pw}@{host}:{port}/{dbname}?sslmode={sslmode}"
         )
-        auth_mgr = PostgresConnectionManager(auth_url, min_size=1, max_size=2)
+        auth_mgr = PostgresAuthConnectionManager(auth_url, min_size=1, max_size=2)
         auth_mgr.initialize()
         try:
             with auth_mgr.transaction() as tx:
