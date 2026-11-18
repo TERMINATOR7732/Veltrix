@@ -1,7 +1,6 @@
 name: Veltrix Live PostgreSQL Verification
 
-# Isolated, manual-only verification workflow for Milestone A3.
-# Strictly gated on workflow_dispatch to prevent unmonitored or automated execution.
+# Isolated verification workflow for Milestone A3.
 # Provisions an ephemeral PostgreSQL 16 service container, enforces fail-closed
 # disposability guards, applies migrations V001..V005, provisions least-privilege
 # runtime roles, and executes the complete live PostgreSQL verification suite.
@@ -13,12 +12,16 @@ on:
         description: "Reason for manual live PostgreSQL verification run"
         required: false
         default: "Milestone A3 live PostgreSQL verification"
+        type: string
+  push:
+    branches:
+      - master
 
 permissions:
   contents: read
 
 concurrency:
-  group: veltrix-live-postgres-${{ github.ref }}
+  group: 'veltrix-live-postgres-${{ github.ref }}'
   cancel-in-progress: true
 
 jobs:
@@ -109,27 +112,26 @@ jobs:
 
       - name: Apply V001..V005 Migrations as Owner
         run: |
-          python -c "
+          python - << 'EOF'
+          import os
           from veltrix_daemon.storage.db import PostgresConnectionManager
           from veltrix_daemon.storage.postgres_migration import run_postgres_migrations, POSTGRES_MIGRATIONS_DIR
-          import os
           url = os.environ['VELTRIX_TEST_POSTGRES_URL']
           mgr = PostgresConnectionManager(url)
           mgr.initialize()
           try:
               applied = run_postgres_migrations(mgr, POSTGRES_MIGRATIONS_DIR)
-              print(f'Applied {len(applied)} migrations: {[r.version for r in applied]}')
+              print(f"Applied {len(applied)} migrations: {[r.version for r in applied]}")
           finally:
               mgr.close()
-          "
+          EOF
 
       - name: Provision Dedicated Runtime and Authentication Roles
         run: |
-          python -c "
-          from veltrix_daemon.storage.db import PostgresConnectionManager
-          from veltrix_daemon.storage.postgres_migration import provision_app_role_login
-          from veltrix_daemon.storage.db import APP_RUNTIME_ROLE, AUTH_RUNTIME_ROLE
+          python - << 'EOF'
           import os
+          from veltrix_daemon.storage.db import PostgresConnectionManager, APP_RUNTIME_ROLE, AUTH_RUNTIME_ROLE
+          from veltrix_daemon.storage.postgres_migration import provision_app_role_login
           url = os.environ['VELTRIX_TEST_POSTGRES_URL']
           app_pw = os.environ['VELTRIX_APP_PASSWORD']
           auth_pw = os.environ['VELTRIX_AUTH_PASSWORD']
@@ -137,22 +139,22 @@ jobs:
           mgr.initialize()
           try:
               provision_app_role_login(mgr, app_pw, role_name=APP_RUNTIME_ROLE)
-              print('Provisioned veltrix_app with SCRAM-SHA-256 verifier.')
+              print("Provisioned veltrix_app with SCRAM-SHA-256 verifier.")
               provision_app_role_login(mgr, auth_pw, role_name=AUTH_RUNTIME_ROLE)
-              print('Provisioned veltrix_auth with SCRAM-SHA-256 verifier.')
+              print("Provisioned veltrix_auth with SCRAM-SHA-256 verifier.")
           finally:
               mgr.close()
-          "
+          EOF
 
       - name: Verify Live PostgreSQL Gating Active
         run: |
-          python -c "
+          python - << 'EOF'
           import os
           assert os.environ.get('VELTRIX_TEST_POSTGRES_URL'), 'VELTRIX_TEST_POSTGRES_URL is missing'
           assert os.environ.get('VELTRIX_DATABASE_URL'), 'VELTRIX_DATABASE_URL is missing'
           assert os.environ.get('VELTRIX_AUTH_DATABASE_URL'), 'VELTRIX_AUTH_DATABASE_URL is missing'
-          print('Preflight active: live test environment fully configured.')
-          "
+          print("Preflight active: live test environment fully configured.")
+          EOF
 
       - name: Execute Live PostgreSQL Connection & Pool Tests
         run: |
@@ -168,10 +170,10 @@ jobs:
 
       - name: Verify Post-Migration Database & Role Health (FIND-A3-REV-01)
         run: |
-          python -c "
+          python - << 'EOF'
+          import os
           from veltrix_daemon.storage.db import PostgresConnectionManager, APP_RUNTIME_ROLE, AUTH_RUNTIME_ROLE
           from veltrix_daemon.storage.postgres_migration import inspect_migration_status, POSTGRES_MIGRATIONS_DIR
-          import os
           owner_url = os.environ['VELTRIX_TEST_POSTGRES_URL']
           app_url = os.environ['VELTRIX_DATABASE_URL']
           auth_url = os.environ['VELTRIX_AUTH_DATABASE_URL']
@@ -181,8 +183,8 @@ jobs:
           owner_mgr.initialize()
           try:
               status = inspect_migration_status(owner_mgr, POSTGRES_MIGRATIONS_DIR, check_db=True)
-              assert status.is_clean, f'Migrations not clean: {status}'
-              assert [r.version for r in status.applied] == [1, 2, 3, 4, 5], f'Expected versions 1..5: {status.applied}'
+              assert status.is_clean, f"Migrations not clean: {status}"
+              assert [r.version for r in status.applied] == [1, 2, 3, 4, 5], f"Expected versions 1..5: {status.applied}"
           finally:
               owner_mgr.close()
           
@@ -204,8 +206,8 @@ jobs:
           finally:
               auth_mgr.close()
           
-          print('Post-migration health check PASSED: database schema is at V005 and all runtime roles are valid.')
-          "
+          print("Post-migration health check PASSED: database schema is at V005 and all runtime roles are valid.")
+          EOF
 
       - name: Execute SQLite Regression Tests (Parity Check)
         run: |
