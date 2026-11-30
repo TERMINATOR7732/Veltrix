@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import os
 import shutil
 import subprocess
 import sys
@@ -125,6 +126,33 @@ def test_sqlite_runs_and_postgres_fails_closed_without_psycopg(
             fn(fake_conn)
 
 
+def _resolve_venv_site_packages(
+    venv_dir: Path,
+    target_os: str | None = None,
+    py_version: tuple[int, int] | None = None,
+) -> Path:
+    """Resolve the platform-appropriate site-packages directory for a virtual environment."""
+    os_name = target_os if target_os is not None else os.name
+    if os_name == "nt":
+        return venv_dir / "Lib" / "site-packages"
+
+    version = (
+        py_version if py_version is not None else (sys.version_info.major, sys.version_info.minor)
+    )
+    return venv_dir / "lib" / f"python{version[0]}.{version[1]}" / "site-packages"
+
+
+def _get_venv_site_packages(venv_dir: Path) -> Path:
+    """Locate or construct the site-packages directory inside a target virtual environment."""
+    existing = sorted(venv_dir.glob("**/site-packages"))
+    if existing:
+        return existing[0]
+
+    target = _resolve_venv_site_packages(venv_dir)
+    target.mkdir(parents=True, exist_ok=True)
+    return target
+
+
 def _create_stub_audit_venv(
     base_dir: Path, audit_json: str, audit_rc: int, lic_rc: int = 0
 ) -> Path:
@@ -134,7 +162,7 @@ def _create_stub_audit_venv(
         [sys.executable, "-m", "venv", "--without-pip", str(venv_dir)],
         check=True,
     )
-    site_pkgs = venv_dir / "Lib" / "site-packages"
+    site_pkgs = _get_venv_site_packages(venv_dir)
     site_pkgs.mkdir(parents=True, exist_ok=True)
     (site_pkgs / "pip_audit.py").write_text(
         "import argparse, pathlib, sys\n"
@@ -242,6 +270,51 @@ def test_audit_deps_script_fail_closed_and_skip_handling(tmp_path: Path) -> None
     assert res_ok.returncode == 0, res_ok.stdout + res_ok.stderr
     assert (tmp_path / "ok_dep.json").is_file()
     assert (tmp_path / "ok_lic.json").is_file()
+
+
+def test_venv_site_packages_resolution_layout(tmp_path: Path) -> None:
+    """Verify site-packages resolution constructs valid paths for both Windows and POSIX layouts."""
+    dummy_venv = tmp_path / "mock_venv"
+
+    # 1. Windows layout resolution
+    win_site = _resolve_venv_site_packages(dummy_venv, target_os="nt")
+    assert win_site == dummy_venv / "Lib" / "site-packages"
+
+    # 2. POSIX layout resolution
+    posix_site = _resolve_venv_site_packages(dummy_venv, target_os="posix", py_version=(3, 12))
+    assert posix_site == dummy_venv / "lib" / "python3.12" / "site-packages"
+
+
+def test_stub_audit_venv_module_import_and_missing_tools_handling(tmp_path: Path) -> None:
+    """Verify stub audit venv imports both tools and that missing tools fail import."""
+    # 3. Successful imports of both stub modules in created venv
+    stub_venv = _create_stub_audit_venv(tmp_path / "import_case", "{}", 0)
+    py_bin = (
+        stub_venv / "Scripts" / "python.exe" if os.name == "nt" else stub_venv / "bin" / "python"
+    )
+    res_import = subprocess.run(
+        [str(py_bin), "-c", "import pip_audit, piplicenses"],
+        capture_output=True,
+        text=True,
+    )
+    assert res_import.returncode == 0, res_import.stderr
+
+    # 4 & 6. Verify fail-closed behavior when audit tools are genuinely missing in a venv
+    empty_venv = tmp_path / "empty_venv"
+    subprocess.run(
+        [sys.executable, "-m", "venv", "--without-pip", str(empty_venv)],
+        check=True,
+    )
+    empty_py = (
+        empty_venv / "Scripts" / "python.exe" if os.name == "nt" else empty_venv / "bin" / "python"
+    )
+    res_missing = subprocess.run(
+        [str(empty_py), "-c", "import pip_audit, piplicenses"],
+        capture_output=True,
+        text=True,
+    )
+    assert res_missing.returncode != 0
+    assert "No module named" in res_missing.stderr
 
 
 def test_deterministic_archive_normalization(tmp_path: Path) -> None:
