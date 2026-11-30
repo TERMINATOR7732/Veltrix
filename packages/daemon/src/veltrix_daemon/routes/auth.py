@@ -29,6 +29,7 @@ from veltrix_daemon.security.rate_limiter import (
 from veltrix_daemon.security.repositories import OrganizationRepository, UserRepository
 from veltrix_daemon.security.services import (
     AccountInactiveError,
+    AuthenticationRequiredError,
     CrossTenantAccessDeniedError,
     InvalidCredentialsError,
     OrganizationInactiveError,
@@ -206,6 +207,14 @@ async def switch_organization(
             target_org_id=req.organization_id,
             ip_address=client_ip,
         )
+    except AuthenticationRequiredError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=str(exc),
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from exc
+    except AccountInactiveError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except CrossTenantAccessDeniedError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except OrganizationInactiveError as exc:
@@ -237,6 +246,7 @@ async def switch_organization(
 async def change_password(
     req: ChangePasswordRequest,
     request: Request,
+    response: Response,
     context: TenantContextDep,
     auth_service: AuthServiceDep,
 ) -> dict[str, str]:
@@ -257,4 +267,5 @@ async def change_password(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
         ) from exc
 
+    response.delete_cookie(key="veltrix_session", path="/")
     return {"message": "Password changed successfully. Existing sessions have been revoked."}

@@ -287,6 +287,7 @@ class SavingsVerificationService:
                     "reason": gate_result.reason,
                 },
                 manifest_sha256=manifest_sha256,
+                is_synthetic=bool(request.is_synthetic),
                 created_at=now,
             )
 
@@ -586,13 +587,17 @@ class SavingsVerificationService:
                 last_row["current_event_hash"] if isinstance(last_row, dict) else last_row[1]
             )
 
-            # Query cumulative cash savings
+            # Query cumulative production USD verified cash savings
             c_cursor = conn.execute(
                 """
                 SELECT COALESCE(SUM(verified_cash_savings_micros), 0) as tot_cash,
                        COALESCE(SUM(cost_avoidance_micros), 0) as tot_avoid
                 FROM savings_verifications
                 WHERE organization_id = ?
+                  AND verification_status = 'VERIFIED'
+                  AND all_guardrails_passed = 1
+                  AND is_synthetic = 0
+                  AND currency = 'USD'
                 """,
                 (org_id,),
             )

@@ -222,6 +222,18 @@ class Settings(BaseSettings):
         default="127.0.0.1,::1,localhost,testclient",
         description="Comma-separated allowed client IPs, hostnames, or CIDRs for direct ingress",
     )
+    trusted_origins: list[str] = Field(
+        default_factory=lambda: [
+            "http://127.0.0.1:8080",
+            "http://localhost:8080",
+            "http://127.0.0.1:8000",
+            "http://localhost:8000",
+            "http://127.0.0.1:5173",
+            "http://localhost:5173",
+        ],
+        validation_alias=AliasChoices("VELTRIX_TRUSTED_ORIGINS", "TRUSTED_ORIGINS"),
+        description="Allowed web origins for CSRF origin validation",
+    )
 
     # Structured Logging
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
@@ -234,6 +246,10 @@ class Settings(BaseSettings):
     )
     sqlite_path: Path = Field(
         default=Path("data/veltrix.db"), description="Transactional SQLite file"
+    )
+    frontend_dist_dir: Path | None = Field(
+        default=None,
+        description="Optional override directory containing built frontend SPA assets",
     )
 
     # Database Backend Configuration (SQLite default; PostgreSQL when database_url is set)
@@ -357,6 +373,30 @@ class Settings(BaseSettings):
         if v <= 0:
             raise ValueError(f"Max body size must be positive, got {v}")
         return v
+
+    @field_validator("trusted_origins", mode="before")
+    @classmethod
+    def normalize_trusted_origins(cls, v: object) -> list[str]:
+        """Parse trusted origins from comma-separated string, JSON list, or iterable."""
+        if v is None:
+            return []
+        if isinstance(v, str):
+            clean_str = v.strip()
+            if clean_str.startswith("[") and clean_str.endswith("]"):
+                import json
+
+                try:
+                    parsed = json.loads(clean_str)
+                    if isinstance(parsed, list):
+                        return [
+                            str(item).strip().rstrip("/") for item in parsed if str(item).strip()
+                        ]
+                except Exception:
+                    pass
+            return [part.strip().rstrip("/") for part in clean_str.split(",") if part.strip()]
+        if isinstance(v, (list, tuple, set)):
+            return [str(item).strip().rstrip("/") for item in v if str(item).strip()]
+        return []
 
     @field_validator("database_url", "migration_database_url", "auth_database_url", mode="before")
     @classmethod
@@ -571,6 +611,18 @@ class Settings(BaseSettings):
             self.lakehouse_dir = self.data_dir / "lakehouse"
         if self.sqlite_path == Path("data/veltrix.db") and self.data_dir != Path("data"):
             self.sqlite_path = self.data_dir / "veltrix.db"
+        if self.pid_file == Path("daemon.pid") and self.data_dir != Path("data"):
+            self.pid_file = self.data_dir / "daemon.pid"
+        return self
+
+    @model_validator(mode="after")
+    def include_frontend_origin(self) -> Self:
+        """Ensure VELTRIX_FRONTEND_ORIGIN is included in trusted_origins if set."""
+        frontend_env = os.environ.get("VELTRIX_FRONTEND_ORIGIN")
+        if frontend_env and frontend_env.strip():
+            origin = frontend_env.strip().rstrip("/")
+            if origin not in self.trusted_origins:
+                self.trusted_origins.append(origin)
         return self
 
     @model_validator(mode="after")
@@ -703,8 +755,8 @@ def load_settings_safe() -> Settings:
             db_pool_timeout_sec=10.0,
             db_connect_timeout_sec=10,
             db_sslmode="require",
-            master_key_secret="development_master_key_secret_not_for_prod",
-            jwt_secret="development_jwt_secret_not_for_prod",
+            master_key_secret=str(Settings.model_fields["master_key_secret"].default),
+            jwt_secret=str(Settings.model_fields["jwt_secret"].default),
             access_token_expire_minutes=60,
             pid_file=Path("daemon.pid"),
             graceful_shutdown_timeout_sec=15,

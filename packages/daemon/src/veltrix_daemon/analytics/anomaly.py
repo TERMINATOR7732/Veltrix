@@ -47,6 +47,13 @@ class AnomalyDirection(enum.StrEnum):
     DROP = "DROP"  # Negative cost plunge
 
 
+class DetectionMethod(enum.StrEnum):
+    """Supported spend anomaly detection methodologies."""
+
+    MODIFIED_Z_SCORE = "MODIFIED_Z_SCORE"
+    CUSUM = "CUSUM"
+
+
 class CostAnomaly(BaseModel):
     """Detected cost anomaly entity with complete financial evidence."""
 
@@ -59,6 +66,9 @@ class CostAnomaly(BaseModel):
     actual_cost: str
     expected_cost: str
     cost_delta: str
+    currency: str = "USD"
+    cost_basis: str = "EFFECTIVE"
+    detection_method: DetectionMethod = DetectionMethod.MODIFIED_Z_SCORE
     direction: AnomalyDirection
     deviation_score: float
     threshold: float
@@ -165,6 +175,8 @@ class CUSUMDetector:
         expecteds: list[Decimal],
         dimension_name: str = "Overall",
         dimension_value: str = "TotalSpend",
+        currency: str = "USD",
+        cost_basis: str = "EFFECTIVE",
     ) -> list[CostAnomaly]:
         """Execute two-sided CUSUM test over the observation sequence.
 
@@ -209,12 +221,16 @@ class CUSUMDetector:
                     actual_cost=str(act),
                     expected_cost=str(exp),
                     cost_delta=str(delta),
+                    currency=currency,
+                    cost_basis=cost_basis,
+                    detection_method=DetectionMethod.CUSUM,
                     direction=AnomalyDirection.SPIKE,
                     deviation_score=round(score, 3),
                     threshold=float(h),
                     severity=severity,
                     status=AnomalyStatus.NEW,
                     evidence={
+                        "method": "CUSUM",
                         "step_index": i,
                         "residual": str(e_t),
                         "cusum_positive": str(s_pos),
@@ -222,6 +238,12 @@ class CUSUMDetector:
                         "sigma": str(sigma),
                         "k_allowance": str(k),
                         "h_threshold": str(h),
+                        "currency": currency,
+                        "cost_basis": cost_basis,
+                        "explanation": (
+                            f"Cumulative positive spend drift ({s_pos:.4f}) exceeded "
+                            f"decision boundary h={h:.4f} (deviation score={score:.2f})."
+                        ),
                     },
                 )
                 anomalies.append(anom)
@@ -241,12 +263,16 @@ class CUSUMDetector:
                     actual_cost=str(act),
                     expected_cost=str(exp),
                     cost_delta=str(delta),
+                    currency=currency,
+                    cost_basis=cost_basis,
+                    detection_method=DetectionMethod.CUSUM,
                     direction=AnomalyDirection.DROP,
                     deviation_score=round(score, 3),
                     threshold=float(h),
                     severity=severity,
                     status=AnomalyStatus.NEW,
                     evidence={
+                        "method": "CUSUM",
                         "step_index": i,
                         "residual": str(e_t),
                         "cusum_positive": str(s_pos),
@@ -254,9 +280,138 @@ class CUSUMDetector:
                         "sigma": str(sigma),
                         "k_allowance": str(k),
                         "h_threshold": str(h),
+                        "currency": currency,
+                        "cost_basis": cost_basis,
+                        "explanation": (
+                            f"Cumulative negative spend drop ({s_neg:.4f}) exceeded "
+                            f"decision boundary h={h:.4f} (deviation score={score:.2f})."
+                        ),
                     },
                 )
                 anomalies.append(anom)
                 s_neg = Decimal("0")
+
+        return anomalies
+
+
+class ModifiedZScoreDetector:
+    """Deterministic spend anomaly detector using Boris Iglewicz & David Hoaglin Modified Z-Score.
+
+    Formula:
+        M_i = 0.6745 * (x_i - median(x)) / MAD
+    where:
+        MAD = median(|x_i - median(x)|)
+
+    Guarantees:
+    1. Robust against extreme spend outliers contaminating scale estimation.
+    2. Strict distinction between statistical severity and financial materiality.
+    3. Handles flat baselines and zero MAD without divide-by-zero crashes.
+    4. Gated on minimum history requirement (N >= 7) to avoid false certainty on sparse history.
+    5. Reproducible evidence payload detailing inputs, thresholds, and provenance.
+    """
+
+    def __init__(
+        self,
+        threshold: float = 3.5,
+        min_history: int = 7,
+    ) -> None:
+        self.threshold = threshold
+        self.min_history = min_history
+
+    def detect_anomalies(
+        self,
+        organization_id: str,
+        dates: list[str],
+        actuals: list[Decimal],
+        dimension_name: str = "Overall",
+        dimension_value: str = "TotalSpend",
+        currency: str = "USD",
+        cost_basis: str = "EFFECTIVE",
+    ) -> list[CostAnomaly]:
+        """Execute Modified Z-Score anomaly test over daily spend series."""
+        n = len(actuals)
+        if n != len(dates) or n < self.min_history:
+            return []
+
+        # 1. Evaluate median baseline
+        sorted_vals = sorted(actuals)
+        med = (
+            sorted_vals[n // 2]
+            if n % 2 != 0
+            else (sorted_vals[n // 2 - 1] + sorted_vals[n // 2]) / Decimal("2")
+        )
+
+        # 2. Evaluate MAD
+        devs = sorted([abs(x - med) for x in actuals])
+        mad = devs[n // 2] if n % 2 != 0 else (devs[n // 2 - 1] + devs[n // 2]) / Decimal("2")
+
+        # 3. Determine robust scale factor
+        if mad > Decimal("0"):
+            scale = mad
+        else:
+            # Iglewicz & Hoaglin (1993): If MAD is 0, use mean absolute deviation about median
+            mean_abs_dev_med = sum(devs) / Decimal(n)
+            if mean_abs_dev_med > Decimal("0"):
+                scale = mean_abs_dev_med.quantize(Decimal("0.000001"))
+            else:
+                # Entire series is flat (100% identical values); zero variance implies no anomalies
+                return []
+
+        consistency_constant = Decimal("0.6745")
+        anomalies: list[CostAnomaly] = []
+
+        for i in range(n):
+            x_i = actuals[i]
+            date_str = dates[i]
+            cost_delta = x_i - med
+
+            # Modified Z-Score: M_i = 0.6745 * (x_i - med) / scale
+            raw_score = (consistency_constant * cost_delta) / scale
+            abs_score = float(abs(raw_score))
+
+            if abs_score >= self.threshold:
+                direction = (
+                    AnomalyDirection.SPIKE if cost_delta > Decimal("0") else AnomalyDirection.DROP
+                )
+                severity = classify_anomaly_severity(cost_delta, abs_score)
+
+                anom = CostAnomaly(
+                    organization_id=organization_id,
+                    detected_at=date_str,
+                    anomaly_date=date_str,
+                    dimension_name=dimension_name,
+                    dimension_value=dimension_value,
+                    actual_cost=str(x_i),
+                    expected_cost=str(med),
+                    cost_delta=str(cost_delta),
+                    currency=currency,
+                    cost_basis=cost_basis,
+                    detection_method=DetectionMethod.MODIFIED_Z_SCORE,
+                    direction=direction,
+                    deviation_score=round(abs_score, 3),
+                    threshold=float(self.threshold),
+                    severity=severity,
+                    status=AnomalyStatus.NEW,
+                    evidence={
+                        "method": "MODIFIED_Z_SCORE",
+                        "step_index": i,
+                        "observed_value": str(x_i),
+                        "baseline_median": str(med),
+                        "mad": str(mad),
+                        "scale_used": str(scale),
+                        "modified_z_score": str(round(float(raw_score), 4)),
+                        "threshold": self.threshold,
+                        "cost_delta": str(cost_delta),
+                        "currency": currency,
+                        "cost_basis": cost_basis,
+                        "explanation": (
+                            f"Observed spend {x_i:.6f} {currency} on {date_str} deviated by "
+                            f"{cost_delta:+.6f} from baseline median {med:.6f} (Modified Z-score: "
+                            f"{abs_score:.2f}, threshold: {self.threshold:.2f}, "
+                            f"severity: {severity.value})."
+                        ),
+                    },
+                )
+                anomalies.append(anom)
 
         return anomalies

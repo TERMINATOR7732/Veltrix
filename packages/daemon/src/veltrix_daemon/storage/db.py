@@ -21,8 +21,19 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, cast, runtime_checkable
 from urllib.parse import unquote, urlsplit
 
-import psycopg
-from psycopg_pool import ConnectionPool
+if TYPE_CHECKING:
+    import psycopg
+    from psycopg_pool import ConnectionPool
+else:
+    try:
+        import psycopg
+    except ImportError:
+        psycopg = None
+
+    try:
+        from psycopg_pool import ConnectionPool
+    except ImportError:
+        ConnectionPool = None
 
 from veltrix_daemon.config import (
     ALLOWED_PG_SSLMODES,
@@ -78,6 +89,26 @@ logger = logging.getLogger("veltrix_daemon.storage.db")
 
 _URL_IN_TEXT_RE = re.compile(r"postgres(?:ql)?://[^\s'\",;)]+", re.IGNORECASE)
 _KV_SECRET_RE = re.compile(r"(password|sslpassword|token|secret)\s*=\s*\S+", re.IGNORECASE)
+
+
+def _require_psycopg() -> Any:
+    """Ensure optional psycopg dependency is installed before PostgreSQL operations."""
+    if psycopg is None:
+        raise DatabaseConfigurationError(
+            "PostgreSQL backend requires optional dependency 'psycopg[binary,pool]'. "
+            'Install with: pip install "veltrix[postgres]"'
+        )
+    return psycopg
+
+
+def _require_connection_pool() -> Any:
+    """Ensure optional psycopg_pool dependency is installed before pool initialization."""
+    if ConnectionPool is None:
+        raise DatabaseConfigurationError(
+            "PostgreSQL connection pooling requires optional dependency 'psycopg[binary,pool]'. "
+            'Install with: pip install "veltrix[postgres]"'
+        )
+    return ConnectionPool
 
 
 class DatabaseBackend(StrEnum):
@@ -632,21 +663,22 @@ def configure_app_connection(conn: psycopg.Connection[Any]) -> None:
     2. The configuration transaction is committed so the connection is left in IDLE state.
     3. If configuration fails, the connection is closed so the pool discards it.
     """
+    pg = _require_psycopg()
     if not conn.closed:
         try:
             conn.execute(f"SET ROLE {APP_RUNTIME_ROLE};")
             if (
                 hasattr(conn, "info")
-                and conn.info.transaction_status != psycopg.pq.TransactionStatus.IDLE
+                and conn.info.transaction_status != pg.pq.TransactionStatus.IDLE
                 and hasattr(conn, "commit")
                 and callable(conn.commit)
             ):
                 conn.commit()
             if (
                 hasattr(conn, "info")
-                and conn.info.transaction_status != psycopg.pq.TransactionStatus.IDLE
+                and conn.info.transaction_status != pg.pq.TransactionStatus.IDLE
             ):
-                raise psycopg.ProgrammingError(
+                raise pg.ProgrammingError(
                     f"configure_app_connection failed to leave connection in IDLE state "
                     f"(status={conn.info.transaction_status.name})."
                 )
@@ -669,12 +701,13 @@ def reset_app_connection(conn: psycopg.Connection[Any]) -> None:
     6. If cleanup fails, the connection is closed so the pool discards it rather than
        recycling poisoned state.
     """
+    pg = _require_psycopg()
     if not conn.closed:
         try:
             # 1. Roll back any abandoned transaction first
             if (
                 hasattr(conn, "info")
-                and conn.info.transaction_status != psycopg.pq.TransactionStatus.IDLE
+                and conn.info.transaction_status != pg.pq.TransactionStatus.IDLE
             ):
                 conn.rollback()
 
@@ -684,7 +717,7 @@ def reset_app_connection(conn: psycopg.Connection[Any]) -> None:
             # 4. Explicitly commit the reset statements to leave connection in IDLE state
             if (
                 hasattr(conn, "info")
-                and conn.info.transaction_status != psycopg.pq.TransactionStatus.IDLE
+                and conn.info.transaction_status != pg.pq.TransactionStatus.IDLE
                 and hasattr(conn, "commit")
                 and callable(conn.commit)
             ):
@@ -693,9 +726,9 @@ def reset_app_connection(conn: psycopg.Connection[Any]) -> None:
             # 5. Verify the final transaction status is IDLE
             if (
                 hasattr(conn, "info")
-                and conn.info.transaction_status != psycopg.pq.TransactionStatus.IDLE
+                and conn.info.transaction_status != pg.pq.TransactionStatus.IDLE
             ):
-                raise psycopg.ProgrammingError(
+                raise pg.ProgrammingError(
                     f"reset_app_connection failed to leave connection in IDLE state "
                     f"(status={conn.info.transaction_status.name})."
                 )
@@ -776,7 +809,8 @@ class PostgresConnectionManager:
         self.sslmode = sslmode
         self.expected_role: str | None = effective_role
         self.expected_login_role: str | None = expected_login_role
-        self._pool_factory = pool_factory or ConnectionPool
+        _require_psycopg()
+        self._pool_factory = pool_factory or _require_connection_pool()
         self._lock = threading.Lock()
         self._pool: Any | None = None
 
@@ -813,6 +847,7 @@ class PostgresConnectionManager:
 
             pool: Any | None = None
             use_app_callbacks = self.expected_role == APP_RUNTIME_ROLE
+            check_fn = getattr(_require_connection_pool(), "check_connection", None)
             try:
                 try:
                     pool = self._pool_factory(
@@ -823,7 +858,7 @@ class PostgresConnectionManager:
                         open=False,
                         configure=configure_app_connection if use_app_callbacks else None,
                         reset=reset_app_connection if use_app_callbacks else None,
-                        check=ConnectionPool.check_connection,
+                        check=check_fn,
                         kwargs={
                             "sslmode": self.sslmode,
                             "connect_timeout": self.connect_timeout_sec,
@@ -838,7 +873,7 @@ class PostgresConnectionManager:
                         max_size=self.max_size,
                         timeout=self.pool_timeout_sec,
                         open=False,
-                        check=ConnectionPool.check_connection,
+                        check=check_fn,
                         kwargs={
                             "sslmode": self.sslmode,
                             "connect_timeout": self.connect_timeout_sec,
@@ -950,7 +985,7 @@ class PostgresConnectionManager:
                     tx.close_boundary()
         except DatabaseError:
             raise
-        except psycopg.Error:
+        except _require_psycopg().Error:
             # Propagate psycopg SQL/constraint/privilege errors cleanly for callers/tests
             raise
         except Exception as exc:
@@ -1379,21 +1414,22 @@ class PostgresAuthTransaction:
 
 def configure_auth_connection(conn: psycopg.Connection[Any]) -> None:
     """Set effective role to 'veltrix_auth' upon connection initialization."""
+    pg = _require_psycopg()
     if not conn.closed:
         try:
             conn.execute("SET ROLE veltrix_auth;")
             if (
                 hasattr(conn, "info")
-                and conn.info.transaction_status != psycopg.pq.TransactionStatus.IDLE
+                and conn.info.transaction_status != pg.pq.TransactionStatus.IDLE
                 and hasattr(conn, "commit")
                 and callable(conn.commit)
             ):
                 conn.commit()
             if (
                 hasattr(conn, "info")
-                and conn.info.transaction_status != psycopg.pq.TransactionStatus.IDLE
+                and conn.info.transaction_status != pg.pq.TransactionStatus.IDLE
             ):
-                raise psycopg.ProgrammingError(
+                raise pg.ProgrammingError(
                     f"configure_auth_connection failed to leave connection in IDLE state "
                     f"(status={conn.info.transaction_status.name})."
                 )
@@ -1410,26 +1446,27 @@ def reset_auth_connection(conn: psycopg.Connection[Any]) -> None:
     cannot leak between connection borrowers. Closes broken connections on failure
     so the pool discards them rather than recycling poisoned state.
     """
+    pg = _require_psycopg()
     if not conn.closed:
         try:
             if (
                 hasattr(conn, "info")
-                and conn.info.transaction_status != psycopg.pq.TransactionStatus.IDLE
+                and conn.info.transaction_status != pg.pq.TransactionStatus.IDLE
             ):
                 conn.rollback()
             conn.execute("RESET ALL; SET ROLE veltrix_auth;")
             if (
                 hasattr(conn, "info")
-                and conn.info.transaction_status != psycopg.pq.TransactionStatus.IDLE
+                and conn.info.transaction_status != pg.pq.TransactionStatus.IDLE
                 and hasattr(conn, "commit")
                 and callable(conn.commit)
             ):
                 conn.commit()
             if (
                 hasattr(conn, "info")
-                and conn.info.transaction_status != psycopg.pq.TransactionStatus.IDLE
+                and conn.info.transaction_status != pg.pq.TransactionStatus.IDLE
             ):
-                raise psycopg.ProgrammingError(
+                raise pg.ProgrammingError(
                     f"reset_auth_connection failed to leave connection in IDLE state "
                     f"(status={conn.info.transaction_status.name})."
                 )
@@ -1517,7 +1554,8 @@ class PostgresAuthConnectionManager:
         self.sslmode = sslmode
         self.expected_role: str | None = effective_role
         self.expected_login_role: str | None = expected_login_role
-        self._pool_factory = pool_factory or ConnectionPool
+        _require_psycopg()
+        self._pool_factory = pool_factory or _require_connection_pool()
         self._lock = threading.Lock()
         self._pool: Any | None = None
 
@@ -1561,6 +1599,7 @@ class PostgresAuthConnectionManager:
                 return
 
             pool: Any | None = None
+            check_fn = getattr(_require_connection_pool(), "check_connection", None)
             try:
                 try:
                     pool = self._pool_factory(
@@ -1571,7 +1610,7 @@ class PostgresAuthConnectionManager:
                         open=False,
                         configure=configure_auth_connection,
                         reset=reset_auth_connection,
-                        check=ConnectionPool.check_connection,
+                        check=check_fn,
                         kwargs={
                             "sslmode": self.sslmode,
                             "connect_timeout": self.connect_timeout_sec,
@@ -1586,7 +1625,7 @@ class PostgresAuthConnectionManager:
                         max_size=self.max_size,
                         timeout=self.pool_timeout_sec,
                         open=False,
-                        check=ConnectionPool.check_connection,
+                        check=check_fn,
                         kwargs={
                             "sslmode": self.sslmode,
                             "connect_timeout": self.connect_timeout_sec,
@@ -1728,7 +1767,7 @@ class PostgresAuthConnectionManager:
                             ) from reset_exc
         except DatabaseError:
             raise
-        except psycopg.Error:
+        except _require_psycopg().Error:
             raise
         except Exception as exc:
             if "tx" not in locals():

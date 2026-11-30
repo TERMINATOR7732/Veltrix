@@ -40,6 +40,7 @@ ROLE_PERMISSIONS_MATRIX: dict[Role, set[Permission]] = {
         Permission.ANOMALIES_MANAGE,
         Permission.BUDGETS_MANAGE,
         Permission.RESOURCES_READ,
+        Permission.RESOURCES_WRITE,
         Permission.SIMULATIONS_RUN,
         Permission.RECS_APPROVE,
         Permission.EVIDENCE_RECORD,
@@ -55,6 +56,7 @@ ROLE_PERMISSIONS_MATRIX: dict[Role, set[Permission]] = {
         Permission.ANOMALIES_MANAGE,
         Permission.BUDGETS_MANAGE,
         Permission.RESOURCES_READ,
+        Permission.RESOURCES_WRITE,
         Permission.SIMULATIONS_RUN,
         Permission.RECS_APPROVE,
         Permission.EVIDENCE_RECORD,
@@ -70,11 +72,13 @@ ROLE_PERMISSIONS_MATRIX: dict[Role, set[Permission]] = {
         Permission.SIMULATIONS_RUN,
         Permission.LEDGER_READ,
         Permission.AUDIT_EXPORT,
+        # FINOPS_ANALYST: read-only on resources; no write/ingest/purge
     },
     Role.INFRASTRUCTURE_ANALYST: {
         Permission.COSTS_READ,
         Permission.ANOMALIES_MANAGE,
         Permission.RESOURCES_READ,
+        Permission.RESOURCES_WRITE,  # may register resources and ingest metrics
         Permission.SIMULATIONS_RUN,
         Permission.EVIDENCE_RECORD,
     },
@@ -87,6 +91,7 @@ ROLE_PERMISSIONS_MATRIX: dict[Role, set[Permission]] = {
     Role.READ_ONLY_VIEWER: {
         Permission.COSTS_READ,
         Permission.RESOURCES_READ,
+        # READ_ONLY_VIEWER: no write, no ingest, no purge
     },
 }
 

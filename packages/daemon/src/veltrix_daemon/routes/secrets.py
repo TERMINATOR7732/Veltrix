@@ -146,9 +146,10 @@ async def rotate_organization_secrets(
             context=context,
         )
     except Exception as exc:
+        logger.error("Secret rotation failed for organization %s: %s", org_id, exc)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Secret rotation failed: {exc}",
+            detail="Secret rotation failed due to an internal error.",
         ) from exc
 
     msg = f"Successfully rotated {rotated_count} secret(s) to key version {req.new_key_version}."

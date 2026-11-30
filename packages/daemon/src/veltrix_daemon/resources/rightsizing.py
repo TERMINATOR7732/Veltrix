@@ -27,6 +27,8 @@ from veltrix_daemon.resources.models import (
     UtilizationState,
     WorkloadClass,
 )
+from veltrix_daemon.simulation.models import ParetoCandidate
+from veltrix_daemon.simulation.optimizer import solve_pareto_frontier
 
 logger = logging.getLogger("veltrix_daemon.resources.rightsizing")
 
@@ -205,8 +207,9 @@ class RightsizingEngine:
             else profile.peak_memory
         )
 
-        # --- Candidate Generation & Constraint Filtering ---
-        eligible_candidates: list[tuple[VPCInstanceProfile, float, float, Decimal]] = []
+        # --- Candidate Generation & Multi-Objective Pareto Filtering ---
+        pareto_candidates: list[ParetoCandidate] = []
+        candidate_metrics: dict[str, tuple[float, float, Decimal]] = {}
 
         for candidate in self.catalog:
             # Skip if cost is not cheaper
@@ -220,19 +223,54 @@ class RightsizingEngine:
             # Mathematical Headroom Equations
             cpu_headroom = 1.0 - (peak_vcpus / candidate.vcpus)
             ram_headroom = 1.0 - (peak_ram_gib / candidate.memory_gib)
-
-            # Enforce Target Safety Headroom across ALL dimensions
-            if cpu_headroom < target_headroom or ram_headroom < target_headroom:
-                continue
-
+            combined_headroom = min(cpu_headroom, ram_headroom)
             savings = current_cost - candidate.monthly_cost_usd
-            eligible_candidates.append((candidate, cpu_headroom, ram_headroom, savings))
 
-        if not eligible_candidates:
-            # No candidate satisfies headroom and physical constraints
+            candidate_metrics[candidate.name] = (cpu_headroom, ram_headroom, savings)
+            tier = (
+                "SAFE"
+                if (cpu_headroom >= target_headroom and ram_headroom >= target_headroom)
+                else "HIGH_RISK"
+            )
+            pareto_candidates.append(
+                ParetoCandidate(
+                    profile_name=candidate.name,
+                    vcpus=candidate.vcpus,
+                    memory_gib=candidate.memory_gib,
+                    monthly_cost_usd=candidate.monthly_cost_usd,
+                    headroom=round(combined_headroom, 4),
+                    risk_tier=tier,
+                )
+            )
+
+        if not pareto_candidates:
+            # No physically feasible cheaper candidate
             return None
 
-        # Sort candidates by highest net savings, breaking ties by headroom
+        # Solve Pareto Frontier (WP-08.3, SCN-P07-039)
+        frontier_candidates = solve_pareto_frontier(pareto_candidates)
+        dominated_names = [c.profile_name for c in pareto_candidates if c.is_dominated]
+        frontier_names = [c.profile_name for c in frontier_candidates]
+
+        # Enforce Target Safety Headroom across ALL dimensions on non-dominated candidates
+        eligible_candidates: list[tuple[VPCInstanceProfile, float, float, Decimal]] = []
+        headroom_rejected: list[str] = []
+
+        for p_cand in frontier_candidates:
+            cand_prof = self.profile_map.get(p_cand.profile_name)
+            if not cand_prof:
+                continue
+            cpu_hd, ram_hd, savings = candidate_metrics[p_cand.profile_name]
+            if cpu_hd < target_headroom or ram_hd < target_headroom:
+                headroom_rejected.append(p_cand.profile_name)
+                continue
+            eligible_candidates.append((cand_prof, cpu_hd, ram_hd, savings))
+
+        if not eligible_candidates:
+            # No candidate satisfies headroom on the Pareto frontier
+            return None
+
+        # Sort non-dominated candidates by highest net savings, breaking ties by headroom
         eligible_candidates.sort(key=lambda x: (x[3], x[1] + x[2]), reverse=True)
         best_cand, best_cpu_hd, best_ram_hd, best_savings = eligible_candidates[0]
 
@@ -249,6 +287,17 @@ class RightsizingEngine:
             "achieved_cpu_headroom": round(best_cpu_hd, 4),
             "achieved_ram_headroom": round(best_ram_hd, 4),
             "net_monthly_savings_usd": f"{best_savings:.2f}",
+            "pareto_evaluation": {
+                "evaluated_profiles": [c.profile_name for c in pareto_candidates],
+                "pareto_frontier": frontier_names,
+                "dominated_profiles_pruned": dominated_names,
+                "headroom_rejected_profiles": headroom_rejected,
+                "selected_profile": best_cand.name,
+                "selection_rationale": (
+                    "Optimal non-dominated Pareto candidate maximizing net monthly savings "
+                    "while satisfying target safety headroom."
+                ),
+            },
         }
 
         return RightsizingRecommendation(

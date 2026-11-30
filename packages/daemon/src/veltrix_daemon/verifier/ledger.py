@@ -4,7 +4,7 @@ Implements:
 1. Length-prefixed SHA-256 binary hash chain framing (VELTRIX-LEDGER-V1).
 2. Unicode NFC pre-processing and RFC 8785 deterministic canonicalization.
 3. Deterministic UUID-v5 row derivation for billing provenance.
-4. RFC 6962 SHA-256 Merkle tree calculation with domain separation for batch fleet resources.
+4. Cryptographic checkpoint manifest hash computation.
 5. Ed25519 asymmetric digital signature generation and verification.
 6. Linear hash chain replay audit with tamper detection.
 """
@@ -23,7 +23,6 @@ from cryptography.hazmat.primitives.asymmetric import ed25519
 from veltrix_daemon.verifier.models import (
     LedgerEventDTO,
     LedgerReplayAuditResult,
-    MerkleAuditProof,
 )
 
 # Canonical UUID namespace for deterministic row identity
@@ -91,91 +90,13 @@ def derive_row_uuid(file_sha256: str, row_number: int) -> str:
     return str(uuid.uuid5(VELTRIX_ROW_NAMESPACE, name))
 
 
-# --- RFC 6962 SHA-256 Merkle Tree Helper ---
+# --- Cryptographic Checkpoint Manifest Helper ---
 
 
-def hash_merkle_leaf(data: bytes) -> bytes:
-    """Computes RFC 6962 domain-separated leaf hash: SHA-256(0x00 || data)."""
-    return hashlib.sha256(b"\x00" + data).digest()
-
-
-def hash_merkle_node(left: bytes, right: bytes) -> bytes:
-    """Computes RFC 6962 domain-separated node hash: SHA-256(0x01 || left || right)."""
-    return hashlib.sha256(b"\x01" + left + right).digest()
-
-
-def compute_merkle_root(leaf_hashes: list[bytes]) -> bytes:
-    """Computes RFC 6962 Merkle tree root from a list of leaf hashes."""
-    if not leaf_hashes:
-        return hashlib.sha256(b"").digest()
-    if len(leaf_hashes) == 1:
-        return leaf_hashes[0]
-
-    current_level = list(leaf_hashes)
-    while len(current_level) > 1:
-        next_level: list[bytes] = []
-        for i in range(0, len(current_level), 2):
-            left = current_level[i]
-            right = current_level[i + 1] if i + 1 < len(current_level) else left
-            next_level.append(hash_merkle_node(left, right))
-        current_level = next_level
-
-    return current_level[0]
-
-
-def generate_merkle_proof(leaf_hashes: list[bytes], target_idx: int) -> list[tuple[str, str]]:
-    """Generates an RFC 6962 audit proof path for a leaf index.
-
-    Returns a list of (direction, sibling_hash_hex) tuples.
-    direction is 'L' if sibling is on the left, 'R' if sibling is on the right.
-    """
-    if target_idx < 0 or target_idx >= len(leaf_hashes):
-        return []
-
-    proof: list[tuple[str, str]] = []
-    current_idx = target_idx
-    current_level = list(leaf_hashes)
-
-    while len(current_level) > 1:
-        next_level = []
-        for i in range(0, len(current_level), 2):
-            left = current_level[i]
-            right = current_level[i + 1] if i + 1 < len(current_level) else left
-
-            if i == current_idx:
-                proof.append(("R", right.hex()))
-            elif i + 1 == current_idx:
-                proof.append(("L", left.hex()))
-
-            next_level.append(hash_merkle_node(left, right))
-
-        current_idx //= 2
-        current_level = next_level
-
-    return proof
-
-
-def verify_merkle_proof(
-    leaf_hash: bytes,
-    proof: list[tuple[str, str]],
-    root_hash: bytes,
-) -> bool:
-    """Verifies whether leaf_hash belongs to the tree with root_hash using the audit proof."""
-    curr = leaf_hash
-    for direction, sibling_hex in proof:
-        sibling = bytes.fromhex(sibling_hex)
-        if direction == "L":
-            curr = hash_merkle_node(sibling, curr)
-        else:
-            curr = hash_merkle_node(curr, sibling)
-    return curr == root_hash
-
-
-def verify_merkle_audit_proof(proof_dto: MerkleAuditProof) -> bool:
-    """Validates a MerkleAuditProof DTO."""
-    leaf_bytes = bytes.fromhex(proof_dto.leaf_hash)
-    root_bytes = bytes.fromhex(proof_dto.root_hash)
-    return verify_merkle_proof(leaf_bytes, proof_dto.audit_path, root_bytes)
+def compute_checkpoint_manifest_hash(manifest_payload: dict[str, Any]) -> str:
+    """Computes SHA-256 digest of RFC 8785 canonicalized checkpoint manifest payload."""
+    canonical_bytes = canonicalize_json(manifest_payload)
+    return hashlib.sha256(canonical_bytes).hexdigest()
 
 
 # --- Ed25519 Asymmetric Signatures ---

@@ -27,6 +27,7 @@ class Permission(StrEnum):
     ANOMALIES_MANAGE = "anomalies:manage"
     BUDGETS_MANAGE = "budgets:manage"
     RESOURCES_READ = "resources:read"
+    RESOURCES_WRITE = "resources:write"
     SIMULATIONS_RUN = "simulations:run"
     RECS_APPROVE = "recs:approve"
     EVIDENCE_RECORD = "evidence:record"

@@ -16,6 +16,8 @@ from veltrix_daemon.resources.models import (
     CanonicalResourceIdentity,
     RelationshipType,
     ResourceRelationship,
+    ResourceType,
+    TopologyGraphSummary,
 )
 
 logger = logging.getLogger("veltrix_daemon.resources.topology")
@@ -63,6 +65,9 @@ class TopologyGraph:
 
     def add_relationship(self, relationship: ResourceRelationship) -> None:
         """Add a directed edge between two resources in the same tenant."""
+        if relationship.source_resource_id == relationship.target_resource_id:
+            raise ValueError("Self-referential relationships are not permitted.")
+
         if relationship.organization_id != self.organization_id:
             raise CrossTenantTopologyError(
                 f"Relationship '{relationship.id}' belongs to org "
@@ -113,17 +118,18 @@ class TopologyGraph:
     def update_attachment_states(self) -> None:
         """Reconcile attachment state dimension across all resources in the graph."""
         for res_id, res in self._nodes.items():
-            if res.resource_type.value in (
-                "ibm_vpc_volume",
-                "ibm_floating_ip",
-                "ibm_file_share",
-                "ibm_public_gateway",
+            if res.resource_type in (
+                ResourceType.IBM_VPC_VOLUME,
+                ResourceType.IBM_FLOATING_IP,
+                ResourceType.IBM_FILE_SHARE,
+                ResourceType.IBM_PUBLIC_GATEWAY,
+                ResourceType.STORAGE,
             ):
                 if self.is_unattached(res_id):
                     res.attachment_state = AttachmentState.UNATTACHED
                 else:
                     res.attachment_state = AttachmentState.ATTACHED
-            elif res.resource_type.value == "ibm_load_balancer":
+            elif res.resource_type == ResourceType.IBM_LOAD_BALANCER:
                 routes = self.get_outgoing_edges(res_id, RelationshipType.ROUTES_TO)
                 if len(routes) == 0:
                     res.attachment_state = AttachmentState.UNATTACHED
@@ -131,3 +137,31 @@ class TopologyGraph:
                     res.attachment_state = AttachmentState.ATTACHED
             else:
                 res.attachment_state = AttachmentState.NOT_APPLICABLE
+
+    def get_summary(self) -> TopologyGraphSummary:
+        """Generate high-level topology summary for the organization."""
+        self.update_attachment_states()
+        types_count: dict[str, int] = {}
+        for r in self._nodes.values():
+            types_count[r.resource_type.value] = types_count.get(r.resource_type.value, 0) + 1
+
+        rel_count: dict[str, int] = {}
+        for edges in self._outgoing.values():
+            for e in edges:
+                if e.is_active:
+                    rel_count[e.relationship_type.value] = (
+                        rel_count.get(e.relationship_type.value, 0) + 1
+                    )
+
+        unattached = sum(
+            1 for r in self._nodes.values() if r.attachment_state == AttachmentState.UNATTACHED
+        )
+
+        return TopologyGraphSummary(
+            organization_id=self.organization_id,
+            node_count=self.node_count,
+            edge_count=self.edge_count,
+            unattached_node_count=unattached,
+            resource_types=types_count,
+            relationships_by_type=rel_count,
+        )

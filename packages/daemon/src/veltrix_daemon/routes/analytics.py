@@ -23,12 +23,16 @@ from veltrix_daemon.analytics.attribution import (
     AllocationRunReport,
 )
 from veltrix_daemon.analytics.engine import QueryValidationError
-from veltrix_daemon.analytics.forecasting import ForecastResult
+from veltrix_daemon.analytics.forecasting import BacktestReport, ForecastResult
 from veltrix_daemon.analytics.kpi import FinancialKPISummary
 from veltrix_daemon.analytics.models import (
+    ChargeCategorySpendItem,
     CostExplorerQueryRequest,
     CostExplorerQueryResponse,
     DailySpendItem,
+    DatasetReadinessResponse,
+    DimensionsResponse,
+    PeriodComparisonResponse,
     ServiceSpendItem,
     SpendSummaryResponse,
 )
@@ -270,6 +274,206 @@ def get_spend_summary_org(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
 
 
+# --- 4a. Charge Category Spend Breakdown ---
+
+
+@router.get(
+    "/api/v1/analytics/spend/charge-category",
+    response_model=list[ChargeCategorySpendItem],
+    summary="Get cost breakdown grouped by charge category and billing period",
+)
+def get_charge_category_spend(
+    start_date: Annotated[str, Query(description="Start date (YYYY-MM-DD)")],
+    end_date: Annotated[str, Query(description="End date (YYYY-MM-DD)")],
+    context: CostsReadDep,
+    service: AnalyticsServiceDep,
+    limit: Annotated[int, Query(description="Maximum categories to return", ge=1, le=100)] = 50,
+) -> list[ChargeCategorySpendItem]:
+    try:
+        return service.get_charge_category_spend(
+            organization_id=context.organization_id,
+            start_date=start_date,
+            end_date=end_date,
+            context=context,
+            limit=limit,
+        )
+    except QueryValidationError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except (AuthorizationError, AccessDeniedError) as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+
+
+@router.get(
+    "/api/v1/organizations/{organization_id}/analytics/spend/charge-category",
+    response_model=list[ChargeCategorySpendItem],
+    summary="Get cost breakdown by charge category (hierarchical)",
+)
+def get_charge_category_spend_org(
+    organization_id: str,
+    start_date: Annotated[str, Query(description="Start date (YYYY-MM-DD)")],
+    end_date: Annotated[str, Query(description="End date (YYYY-MM-DD)")],
+    context: CostsReadDep,
+    service: AnalyticsServiceDep,
+    limit: Annotated[int, Query(description="Maximum categories to return", ge=1, le=100)] = 50,
+) -> list[ChargeCategorySpendItem]:
+    _verify_org_match(organization_id, context)
+    try:
+        return service.get_charge_category_spend(
+            organization_id=organization_id,
+            start_date=start_date,
+            end_date=end_date,
+            context=context,
+            limit=limit,
+        )
+    except QueryValidationError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except (AuthorizationError, AccessDeniedError) as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+
+
+# --- 4b. Billing Period Comparison ---
+
+
+@router.get(
+    "/api/v1/analytics/spend/period-comparison",
+    response_model=PeriodComparisonResponse,
+    summary="Compare spend metrics between two billing periods",
+)
+def compare_billing_periods(
+    base_period: Annotated[str, Query(description="Base billing period (YYYY-MM)")],
+    comparison_period: Annotated[str, Query(description="Comparison billing period (YYYY-MM)")],
+    context: CostsReadDep,
+    service: AnalyticsServiceDep,
+    dimension: Annotated[str, Query(description="Breakdown dimension")] = "ServiceName",
+    limit: Annotated[int, Query(description="Maximum breakdown items", ge=1, le=100)] = 20,
+) -> PeriodComparisonResponse:
+    try:
+        return service.compare_billing_periods(
+            organization_id=context.organization_id,
+            base_period=base_period,
+            comparison_period=comparison_period,
+            context=context,
+            dimension=dimension,
+            limit=limit,
+        )
+    except QueryValidationError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except (AuthorizationError, AccessDeniedError) as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+
+
+@router.get(
+    "/api/v1/organizations/{organization_id}/analytics/spend/period-comparison",
+    response_model=PeriodComparisonResponse,
+    summary="Compare spend metrics between two billing periods (hierarchical)",
+)
+def compare_billing_periods_org(
+    organization_id: str,
+    base_period: Annotated[str, Query(description="Base billing period (YYYY-MM)")],
+    comparison_period: Annotated[str, Query(description="Comparison billing period (YYYY-MM)")],
+    context: CostsReadDep,
+    service: AnalyticsServiceDep,
+    dimension: Annotated[str, Query(description="Breakdown dimension")] = "ServiceName",
+    limit: Annotated[int, Query(description="Maximum breakdown items", ge=1, le=100)] = 20,
+) -> PeriodComparisonResponse:
+    _verify_org_match(organization_id, context)
+    try:
+        return service.compare_billing_periods(
+            organization_id=organization_id,
+            base_period=base_period,
+            comparison_period=comparison_period,
+            context=context,
+            dimension=dimension,
+            limit=limit,
+        )
+    except QueryValidationError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except (AuthorizationError, AccessDeniedError) as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+
+
+# --- 4c. Available Query Dimensions ---
+
+
+@router.get(
+    "/api/v1/analytics/dimensions",
+    response_model=DimensionsResponse,
+    summary="List available analytical query dimensions",
+)
+def get_dimensions(
+    context: CostsReadDep,
+    service: AnalyticsServiceDep,
+) -> DimensionsResponse:
+    try:
+        return service.get_available_dimensions(
+            organization_id=context.organization_id,
+            context=context,
+        )
+    except (AuthorizationError, AccessDeniedError) as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+
+
+@router.get(
+    "/api/v1/organizations/{organization_id}/analytics/dimensions",
+    response_model=DimensionsResponse,
+    summary="List available analytical query dimensions (hierarchical)",
+)
+def get_dimensions_org(
+    organization_id: str,
+    context: CostsReadDep,
+    service: AnalyticsServiceDep,
+) -> DimensionsResponse:
+    _verify_org_match(organization_id, context)
+    try:
+        return service.get_available_dimensions(
+            organization_id=organization_id,
+            context=context,
+        )
+    except (AuthorizationError, AccessDeniedError) as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+
+
+# --- 4d. Dataset Freshness & Readiness ---
+
+
+@router.get(
+    "/api/v1/analytics/readiness",
+    response_model=DatasetReadinessResponse,
+    summary="Check lakehouse dataset freshness and readiness",
+)
+def get_readiness(
+    context: CostsReadDep,
+    service: AnalyticsServiceDep,
+) -> DatasetReadinessResponse:
+    try:
+        return service.get_dataset_readiness(
+            organization_id=context.organization_id,
+            context=context,
+        )
+    except (AuthorizationError, AccessDeniedError) as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+
+
+@router.get(
+    "/api/v1/organizations/{organization_id}/analytics/readiness",
+    response_model=DatasetReadinessResponse,
+    summary="Check lakehouse dataset freshness and readiness (hierarchical)",
+)
+def get_readiness_org(
+    organization_id: str,
+    context: CostsReadDep,
+    service: AnalyticsServiceDep,
+) -> DatasetReadinessResponse:
+    _verify_org_match(organization_id, context)
+    try:
+        return service.get_dataset_readiness(
+            organization_id=organization_id,
+            context=context,
+        )
+    except (AuthorizationError, AccessDeniedError) as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+
+
 # --- 5. Cost Allocation Rules & Execution (WP-06.1) ---
 
 
@@ -376,6 +580,9 @@ def execute_allocation_run(
             billing_period=request.billing_period,
             source_cost_override=request.source_cost_override,
             direct_spend_map=request.direct_spend_map,
+            cost_basis=request.cost_basis,
+            currency=request.currency,
+            dimension=request.dimension,
             context=context,
         )
     except AllocationError as exc:
@@ -403,6 +610,9 @@ def execute_allocation_run_org(
             billing_period=request.billing_period,
             source_cost_override=request.source_cost_override,
             direct_spend_map=request.direct_spend_map,
+            cost_basis=request.cost_basis,
+            currency=request.currency,
+            dimension=request.dimension,
             context=context,
         )
     except AllocationError as exc:
@@ -515,18 +725,24 @@ def list_anomalies_org(
 @router.post(
     "/api/v1/anomalies/detect",
     response_model=list[CostAnomaly],
-    summary="Trigger CUSUM cost drift anomaly detection over date range",
+    summary="Trigger spend anomaly detection over date range (Modified Z-Score or CUSUM)",
 )
 @router.post(
     "/api/v1/analytics/anomalies/detect",
     response_model=list[CostAnomaly],
-    summary="Trigger CUSUM cost drift anomaly detection (analytics alias)",
+    summary="Trigger spend anomaly detection (analytics alias)",
 )
 def detect_anomalies(
     start_date: Annotated[str, Query(description="Start date (YYYY-MM-DD)")],
     end_date: Annotated[str, Query(description="End date (YYYY-MM-DD)")],
     context: CostsReadDep,
     service: AnalyticsServiceDep,
+    method: Annotated[
+        str, Query(description="Detection method (MODIFIED_Z_SCORE or CUSUM)")
+    ] = "MODIFIED_Z_SCORE",
+    cost_basis: Annotated[str, Query(description="Cost basis (EFFECTIVE or BILLED)")] = "EFFECTIVE",
+    currency: Annotated[str, Query(description="Billing currency")] = "USD",
+    threshold: Annotated[float | None, Query(description="Deviation threshold")] = None,
     k_factor: Annotated[float, Query(description="CUSUM reference allowance k")] = 0.5,
     h_factor: Annotated[float, Query(description="CUSUM decision boundary h")] = 4.0,
 ) -> list[CostAnomaly]:
@@ -535,6 +751,10 @@ def detect_anomalies(
             organization_id=context.organization_id,
             start_date=start_date,
             end_date=end_date,
+            method=method,
+            cost_basis=cost_basis,
+            currency=currency,
+            threshold=threshold,
             k_factor=k_factor,
             h_factor=h_factor,
             context=context,
@@ -546,12 +766,12 @@ def detect_anomalies(
 @router.post(
     "/api/v1/organizations/{organization_id}/anomalies/detect",
     response_model=list[CostAnomaly],
-    summary="Trigger CUSUM cost drift anomaly detection (hierarchical)",
+    summary="Trigger spend anomaly detection (hierarchical)",
 )
 @router.post(
     "/api/v1/organizations/{organization_id}/analytics/anomalies/detect",
     response_model=list[CostAnomaly],
-    summary="Trigger CUSUM cost drift anomaly detection (hierarchical alias)",
+    summary="Trigger spend anomaly detection (hierarchical alias)",
 )
 def detect_anomalies_org(
     organization_id: str,
@@ -559,6 +779,12 @@ def detect_anomalies_org(
     end_date: Annotated[str, Query(description="End date (YYYY-MM-DD)")],
     context: CostsReadDep,
     service: AnalyticsServiceDep,
+    method: Annotated[
+        str, Query(description="Detection method (MODIFIED_Z_SCORE or CUSUM)")
+    ] = "MODIFIED_Z_SCORE",
+    cost_basis: Annotated[str, Query(description="Cost basis (EFFECTIVE or BILLED)")] = "EFFECTIVE",
+    currency: Annotated[str, Query(description="Billing currency")] = "USD",
+    threshold: Annotated[float | None, Query(description="Deviation threshold")] = None,
     k_factor: Annotated[float, Query(description="CUSUM reference allowance k")] = 0.5,
     h_factor: Annotated[float, Query(description="CUSUM decision boundary h")] = 4.0,
 ) -> list[CostAnomaly]:
@@ -568,6 +794,10 @@ def detect_anomalies_org(
             organization_id=organization_id,
             start_date=start_date,
             end_date=end_date,
+            method=method,
+            cost_basis=cost_basis,
+            currency=currency,
+            threshold=threshold,
             k_factor=k_factor,
             h_factor=h_factor,
             context=context,
@@ -644,6 +874,8 @@ def generate_forecast(
     service: AnalyticsServiceDep,
     horizon_days: Annotated[int, Query(description="Forecast horizon in days", ge=1, le=90)] = 30,
     cost_basis: Annotated[str, Query(description="Cost basis (EFFECTIVE or BILLED)")] = "EFFECTIVE",
+    currency: Annotated[str, Query(description="Billing currency")] = "USD",
+    phi: Annotated[float, Query(description="Damping parameter phi (0.80..0.98)")] = 0.95,
 ) -> ForecastResult:
     try:
         return service.generate_cost_forecast(
@@ -652,6 +884,8 @@ def generate_forecast(
             end_date=end_date,
             horizon_days=horizon_days,
             cost_basis=cost_basis,
+            currency=currency,
+            phi=phi,
             context=context,
         )
     except (AuthorizationError, AccessDeniedError) as exc:
@@ -676,6 +910,8 @@ def generate_forecast_org(
     service: AnalyticsServiceDep,
     horizon_days: Annotated[int, Query(description="Forecast horizon in days", ge=1, le=90)] = 30,
     cost_basis: Annotated[str, Query(description="Cost basis (EFFECTIVE or BILLED)")] = "EFFECTIVE",
+    currency: Annotated[str, Query(description="Billing currency")] = "USD",
+    phi: Annotated[float, Query(description="Damping parameter phi (0.80..0.98)")] = 0.95,
 ) -> ForecastResult:
     _verify_org_match(organization_id, context)
     try:
@@ -685,6 +921,88 @@ def generate_forecast_org(
             end_date=end_date,
             horizon_days=horizon_days,
             cost_basis=cost_basis,
+            currency=currency,
+            phi=phi,
+            context=context,
+        )
+    except (AuthorizationError, AccessDeniedError) as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+
+
+@router.post(
+    "/api/v1/forecasts/backtest",
+    response_model=BacktestReport,
+    summary="Execute chronological rolling-origin backtesting evaluation",
+)
+@router.post(
+    "/api/v1/analytics/forecasts/backtest",
+    response_model=BacktestReport,
+    summary="Execute chronological rolling-origin backtesting evaluation (analytics alias)",
+)
+def backtest_forecast(
+    start_date: Annotated[str, Query(description="Historical start date (YYYY-MM-DD)")],
+    end_date: Annotated[str, Query(description="Historical end date (YYYY-MM-DD)")],
+    context: CostsReadDep,
+    service: AnalyticsServiceDep,
+    min_train: Annotated[int, Query(description="Minimum training observations", ge=7)] = 14,
+    horizon: Annotated[int, Query(description="Out-of-sample evaluation horizon", ge=1, le=30)] = 7,
+    step: Annotated[int, Query(description="Rolling origin step size", ge=1, le=14)] = 7,
+    cost_basis: Annotated[str, Query(description="Cost basis (EFFECTIVE or BILLED)")] = "EFFECTIVE",
+    currency: Annotated[str, Query(description="Billing currency")] = "USD",
+    phi: Annotated[float, Query(description="Damping parameter phi (0.80..0.98)")] = 0.95,
+) -> BacktestReport:
+    try:
+        return service.run_forecast_backtest(
+            organization_id=context.organization_id,
+            start_date=start_date,
+            end_date=end_date,
+            min_train=min_train,
+            horizon=horizon,
+            step=step,
+            phi=phi,
+            cost_basis=cost_basis,
+            currency=currency,
+            context=context,
+        )
+    except (AuthorizationError, AccessDeniedError) as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+
+
+@router.post(
+    "/api/v1/organizations/{organization_id}/forecasts/backtest",
+    response_model=BacktestReport,
+    summary="Execute chronological rolling-origin backtesting evaluation (hierarchical)",
+)
+@router.post(
+    "/api/v1/organizations/{organization_id}/analytics/forecasts/backtest",
+    response_model=BacktestReport,
+    summary="Execute chronological rolling-origin backtesting evaluation (hierarchical alias)",
+)
+def backtest_forecast_org(
+    organization_id: str,
+    start_date: Annotated[str, Query(description="Historical start date (YYYY-MM-DD)")],
+    end_date: Annotated[str, Query(description="Historical end date (YYYY-MM-DD)")],
+    context: CostsReadDep,
+    service: AnalyticsServiceDep,
+    min_train: Annotated[int, Query(description="Minimum training observations", ge=7)] = 14,
+    horizon: Annotated[int, Query(description="Out-of-sample evaluation horizon", ge=1, le=30)] = 7,
+    step: Annotated[int, Query(description="Rolling origin step size", ge=1, le=14)] = 7,
+    cost_basis: Annotated[str, Query(description="Cost basis (EFFECTIVE or BILLED)")] = "EFFECTIVE",
+    currency: Annotated[str, Query(description="Billing currency")] = "USD",
+    phi: Annotated[float, Query(description="Damping parameter phi (0.80..0.98)")] = 0.95,
+) -> BacktestReport:
+    _verify_org_match(organization_id, context)
+    try:
+        return service.run_forecast_backtest(
+            organization_id=organization_id,
+            start_date=start_date,
+            end_date=end_date,
+            min_train=min_train,
+            horizon=horizon,
+            step=step,
+            phi=phi,
+            cost_basis=cost_basis,
+            currency=currency,
             context=context,
         )
     except (AuthorizationError, AccessDeniedError) as exc:

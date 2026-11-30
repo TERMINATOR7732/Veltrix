@@ -9,6 +9,7 @@ Enforces:
 
 import logging
 from decimal import Decimal
+from typing import Any, cast
 
 from veltrix_daemon.ingestion.models import (
     BillingImportResponse,
@@ -16,17 +17,14 @@ from veltrix_daemon.ingestion.models import (
     BillingPeriod,
     CloudAccountCreateRequest,
     CloudAccountResponse,
+    DatasetSummary,
     QuarantineRecord,
+    RawArtifactResponse,
     ReconciliationReport,
 )
 from veltrix_daemon.ingestion.pipeline import IngestionPipeline
 from veltrix_daemon.ingestion.repositories import (
-    BillingImportRepository,
-    BillingImportVersionRepository,
-    BillingPeriodRepository,
     CloudAccountRepository,
-    QuarantineRepository,
-    ReconciliationRepository,
 )
 from veltrix_daemon.ingestion.resilience import IngestionRecoveryManager
 from veltrix_daemon.security.models import (
@@ -36,6 +34,7 @@ from veltrix_daemon.security.models import (
 )
 from veltrix_daemon.security.rbac import AccessDeniedError, AuthorizationError
 from veltrix_daemon.security.services import SecretService
+from veltrix_daemon.storage.vault import RawVaultManager
 
 logger = logging.getLogger("veltrix_daemon.ingestion.services")
 
@@ -195,13 +194,14 @@ class IngestionService:
     def __init__(
         self,
         pipeline: IngestionPipeline,
-        import_repo: BillingImportRepository,
-        quarantine_repo: QuarantineRepository,
-        version_repo: BillingImportVersionRepository,
+        import_repo: Any,
+        quarantine_repo: Any,
+        version_repo: Any,
         secret_service: SecretService | None = None,
-        period_repo: BillingPeriodRepository | None = None,
-        recon_repo: ReconciliationRepository | None = None,
+        period_repo: Any | None = None,
+        recon_repo: Any | None = None,
         recovery_manager: IngestionRecoveryManager | None = None,
+        raw_vault: RawVaultManager | None = None,
     ) -> None:
         self.pipeline = pipeline
         self.import_repo = import_repo
@@ -211,6 +211,7 @@ class IngestionService:
         self.period_repo = period_repo
         self.recon_repo = recon_repo
         self.recovery_manager = recovery_manager
+        self.raw_vault = raw_vault or getattr(pipeline, "raw_vault", None)
 
     def run_import(
         self,
@@ -290,7 +291,92 @@ class IngestionService:
             context=context,
             secret_service=self.secret_service,
         )
-        return self.version_repo.get_latest_by_import(organization_id, import_id)
+        return cast(
+            BillingImportVersion | None,
+            self.version_repo.get_latest_by_import(organization_id, import_id),
+        )
+
+    def get_raw_artifact_metadata(
+        self,
+        organization_id: str,
+        import_id: str,
+        context: TenantContext | InternalWorkerContext | None = None,
+    ) -> RawArtifactResponse | None:
+        """Retrieve raw vault artifact provenance and metadata."""
+        enforce_tenant_context_authorization(
+            organization_id=organization_id,
+            required_permission=Permission.COSTS_READ,
+            worker_operation="sources:read",
+            context=context,
+            secret_service=self.secret_service,
+        )
+        job = self.get_import(organization_id, import_id, context=context)
+        if not job or not job.raw_object_key:
+            return None
+
+        return RawArtifactResponse(
+            import_id=job.id,
+            organization_id=job.organization_id,
+            file_name=job.file_name,
+            file_sha256=job.file_sha256,
+            raw_object_key=job.raw_object_key,
+            raw_byte_size=job.raw_byte_size,
+            status=job.status,
+            created_at=job.created_at,
+        )
+
+    def read_raw_artifact(
+        self,
+        organization_id: str,
+        import_id: str,
+        decompress: bool = True,
+        context: TenantContext | InternalWorkerContext | None = None,
+    ) -> bytes | None:
+        """Read original raw payload from immutable vault."""
+        enforce_tenant_context_authorization(
+            organization_id=organization_id,
+            required_permission=Permission.COSTS_READ,
+            worker_operation="sources:read",
+            context=context,
+            secret_service=self.secret_service,
+        )
+        job = self.get_import(organization_id, import_id, context=context)
+        if not job or not job.raw_object_key or not self.raw_vault:
+            return None
+
+        return self.raw_vault.read_raw_artifact(
+            organization_id=organization_id,
+            object_key=job.raw_object_key,
+            decompress=decompress,
+        )
+
+    def list_datasets(
+        self,
+        organization_id: str,
+        limit: int = 50,
+        offset: int = 0,
+        context: TenantContext | InternalWorkerContext | None = None,
+    ) -> list[DatasetSummary]:
+        """List published Lakehouse datasets for an organization."""
+        enforce_tenant_context_authorization(
+            organization_id=organization_id,
+            required_permission=Permission.COSTS_READ,
+            worker_operation="sources:read",
+            context=context,
+            secret_service=self.secret_service,
+        )
+        if hasattr(self.import_repo, "list_datasets"):
+            return self.import_repo.list_datasets(organization_id, limit=limit, offset=offset)  # type: ignore[no-any-return]
+        return []
+
+    def get_dataset(
+        self,
+        organization_id: str,
+        dataset_id: str,
+        context: TenantContext | InternalWorkerContext | None = None,
+    ) -> BillingImportVersion | None:
+        """Inspect published dataset manifest by import or dataset ID."""
+        return self.get_manifest(organization_id, dataset_id, context=context)
 
     def list_quarantined_records(
         self,
@@ -306,7 +392,10 @@ class IngestionService:
             context=context,
             secret_service=self.secret_service,
         )
-        return self.quarantine_repo.list_by_import(organization_id, import_id)
+        return cast(
+            list[QuarantineRecord],
+            self.quarantine_repo.list_by_import(organization_id, import_id),
+        )
 
     def close_billing_period(
         self,
@@ -325,7 +414,10 @@ class IngestionService:
         )
         if not self.period_repo:
             raise RuntimeError("BillingPeriodRepository is not configured.")
-        return self.period_repo.close_period(organization_id, period_key, closed_by)
+        return cast(
+            BillingPeriod,
+            self.period_repo.close_period(organization_id, period_key, closed_by),
+        )
 
     def reopen_billing_period(
         self,
@@ -343,7 +435,10 @@ class IngestionService:
         )
         if not self.period_repo:
             raise RuntimeError("BillingPeriodRepository is not configured.")
-        return self.period_repo.reopen_period(organization_id, period_key)
+        return cast(
+            BillingPeriod,
+            self.period_repo.reopen_period(organization_id, period_key),
+        )
 
     def list_billing_periods(
         self,
@@ -360,7 +455,7 @@ class IngestionService:
         )
         if not self.period_repo:
             return []
-        return self.period_repo.list_periods(organization_id)
+        return cast(list[BillingPeriod], self.period_repo.list_periods(organization_id))
 
     def get_reconciliation_report(
         self,
@@ -378,7 +473,10 @@ class IngestionService:
         )
         if not self.recon_repo:
             return None
-        return self.recon_repo.get_by_id(organization_id, report_id)
+        return cast(
+            ReconciliationReport | None,
+            self.recon_repo.get_by_id(organization_id, report_id),
+        )
 
     def list_reconciliation_reports(
         self,
@@ -399,8 +497,14 @@ class IngestionService:
         if not self.recon_repo:
             return []
         if period_key:
-            return self.recon_repo.list_by_period(organization_id, period_key)
-        return self.recon_repo.list_by_organization(organization_id, limit, offset)
+            return cast(
+                list[ReconciliationReport],
+                self.recon_repo.list_by_period(organization_id, period_key),
+            )
+        return cast(
+            list[ReconciliationReport],
+            self.recon_repo.list_by_organization(organization_id, limit, offset),
+        )
 
     def recover_interrupted_jobs(
         self,

@@ -129,45 +129,66 @@ class ReconciliationEngine:
         billing_period: str,
     ) -> DeltaReconciliationResult:
         """Vectorized/indexed record-level diffing between baseline and restated imports."""
-        # Index baseline rows by fingerprint
+        # Aggregate baseline rows by fingerprint to preserve conservation on duplicate keys
         base_index: dict[str, dict[str, Any]] = {}
         total_base_cost = Decimal("0.000000")
         total_base_eff = Decimal("0.000000")
 
         for r in base_rows:
             fp = compute_record_fingerprint(r)
-            base_index[fp] = r
             cost = r.get("BilledCost", Decimal("0.000000"))
             eff = r.get("EffectiveCost", Decimal("0.000000"))
-            total_base_cost += cost if isinstance(cost, Decimal) else Decimal(str(cost))
-            total_base_eff += eff if isinstance(eff, Decimal) else Decimal(str(eff))
+            d_cost = cost if isinstance(cost, Decimal) else Decimal(str(cost))
+            d_eff = eff if isinstance(eff, Decimal) else Decimal(str(eff))
+            total_base_cost += d_cost
+            total_base_eff += d_eff
+            if fp in base_index:
+                base_index[fp]["BilledCost"] += d_cost
+                base_index[fp]["EffectiveCost"] += d_eff
+            else:
+                base_index[fp] = {
+                    "ResourceId": r.get("ResourceId"),
+                    "BilledCost": d_cost,
+                    "EffectiveCost": d_eff,
+                }
 
+        restated_index: dict[str, dict[str, Any]] = {}
         total_restated_cost = Decimal("0.000000")
         total_restated_eff = Decimal("0.000000")
-        seen_fingerprints: set[str] = set()
 
+        for r in restated_rows:
+            fp = compute_record_fingerprint(r)
+            rest_cost = r.get("BilledCost", Decimal("0.000000"))
+            rest_eff = r.get("EffectiveCost", Decimal("0.000000"))
+            d_rest_cost = rest_cost if isinstance(rest_cost, Decimal) else Decimal(str(rest_cost))
+            d_rest_eff = rest_eff if isinstance(rest_eff, Decimal) else Decimal(str(rest_eff))
+            total_restated_cost += d_rest_cost
+            total_restated_eff += d_rest_eff
+            if fp in restated_index:
+                restated_index[fp]["BilledCost"] += d_rest_cost
+                restated_index[fp]["EffectiveCost"] += d_rest_eff
+            else:
+                restated_index[fp] = {
+                    "ResourceId": r.get("ResourceId"),
+                    "BilledCost": d_rest_cost,
+                    "EffectiveCost": d_rest_eff,
+                }
+
+        seen_fingerprints: set[str] = set()
         new_count = 0
         changed_count = 0
         unchanged_count = 0
         delta_records: list[DeltaRecord] = []
 
-        for r in restated_rows:
-            fp = compute_record_fingerprint(r)
+        for fp, rest_r in restated_index.items():
             seen_fingerprints.add(fp)
-            rest_cost = r.get("BilledCost", Decimal("0.000000"))
-            rest_eff = r.get("EffectiveCost", Decimal("0.000000"))
-            d_rest_cost = rest_cost if isinstance(rest_cost, Decimal) else Decimal(str(rest_cost))
-            d_rest_eff = rest_eff if isinstance(rest_eff, Decimal) else Decimal(str(rest_eff))
-
-            total_restated_cost += d_rest_cost
-            total_restated_eff += d_rest_eff
+            d_rest_cost = rest_r["BilledCost"]
+            d_rest_eff = rest_r["EffectiveCost"]
 
             if fp in base_index:
                 base_r = base_index[fp]
-                b_cost = base_r.get("BilledCost", Decimal("0.000000"))
-                b_eff = base_r.get("EffectiveCost", Decimal("0.000000"))
-                d_base_cost = b_cost if isinstance(b_cost, Decimal) else Decimal(str(b_cost))
-                d_base_eff = b_eff if isinstance(b_eff, Decimal) else Decimal(str(b_eff))
+                d_base_cost = base_r["BilledCost"]
+                d_base_eff = base_r["EffectiveCost"]
 
                 delta_billed = d_rest_cost - d_base_cost
                 delta_effective = d_rest_eff - d_base_eff
@@ -182,7 +203,7 @@ class ReconciliationEngine:
                 delta_records.append(
                     DeltaRecord(
                         fingerprint=fp,
-                        resource_id=r.get("ResourceId"),
+                        resource_id=rest_r.get("ResourceId"),
                         category=category,
                         base_billed_cost=str(d_base_cost),
                         restated_billed_cost=str(d_rest_cost),
@@ -198,7 +219,7 @@ class ReconciliationEngine:
                 delta_records.append(
                     DeltaRecord(
                         fingerprint=fp,
-                        resource_id=r.get("ResourceId"),
+                        resource_id=rest_r.get("ResourceId"),
                         category=ReconciliationCategory.NEW_RECORD,
                         base_billed_cost="0.000000",
                         restated_billed_cost=str(d_rest_cost),

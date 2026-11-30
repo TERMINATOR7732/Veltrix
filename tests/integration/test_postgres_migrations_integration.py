@@ -229,7 +229,9 @@ def test_live_postgres_migrations_roles_precision_and_rls() -> None:
             tx.execute("CREATE TABLE unauthorized_runtime_ddl (id INT);")
 
         with (
-            pytest.raises((psycopg.errors.InsufficientPrivilege, psycopg.errors.InvalidParameterValue)),
+            pytest.raises(
+                (psycopg.errors.InsufficientPrivilege, psycopg.errors.InvalidParameterValue)
+            ),
             app_mgr.transaction() as tx,
         ):
             tx.execute("SET LOCAL ROLE postgres;")

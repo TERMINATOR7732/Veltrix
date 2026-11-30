@@ -1,0 +1,102 @@
+# ==============================================================================
+# VELTRIX ROOT DOCKERIGNORE
+# Prevents host build artifacts, secrets, virtualenvs, local databases,
+# and non-runtime files from leaking into the Docker build context.
+# ==============================================================================
+
+# Version Control
+.git
+.gitignore
+.gitattributes
+
+# Virtual Environments
+.venv
+venv/
+env/
+*.venv
+__pypackages__/
+
+# Node / Frontend Host Artifacts
+node_modules
+**/node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+packages/frontend/dist/
+
+# Python Bytecode & Runtime Caches
+__pycache__/
+**/__pycache__/
+*.py[cod]
+*$py.class
+*.pyd
+*.so
+*.dylib
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+
+# Testing & Coverage Artifacts
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+tests/
+test-reports/
+
+# Packaging & Build Intermediates
+build/
+dist/
+*.egg-info/
+**/*.egg-info/
+
+# Local Persistence & Databases (Host volumes must not be baked into images)
+data/
+**/data/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.duckdb
+*.duckdb.wal
+daemon.pid
+
+# Secrets, Environment Files & Credentials
+# Note: Specific extensions only; never use broad name patterns like *key* or *secret*
+# that could match essential application modules (e.g., config.py, routes/secrets.py).
+.env
+.env.*
+*.env
+*.pem
+*.key
+*.cert
+*.crt
+*.pfx
+*.p12
+*.kdbx
+id_rsa*
+id_ed25519*
+secrets/
+
+# Logs & Temporary Files
+*.log
+logs/
+tmp/
+scratch/
+.tmp/
+
+# Documentation, Milestone Reports & Visual Audits
+docs/
+screenshots/
+
+# IDE & Operating System Artifacts
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+desktop.ini

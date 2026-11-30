@@ -47,17 +47,11 @@ from veltrix_daemon.ingestion.reconciliation import (
     FinancialConservationError,
     ReconciliationEngine,
 )
-from veltrix_daemon.ingestion.repositories import (
-    BillingImportRepository,
-    BillingImportVersionRepository,
-    BillingPeriodRepository,
-    QuarantineRepository,
-    ReconciliationRepository,
-)
 from veltrix_daemon.ingestion.resilience import (
     IngestionLockManager,
 )
 from veltrix_daemon.storage.parquet import ParquetLakehouseWriter
+from veltrix_daemon.storage.vault import RawVaultManager
 
 logger = logging.getLogger("veltrix_daemon.ingestion.pipeline")
 
@@ -202,13 +196,14 @@ class IngestionPipeline:
 
     def __init__(
         self,
-        import_repo: BillingImportRepository,
-        quarantine_repo: QuarantineRepository,
-        version_repo: BillingImportVersionRepository,
+        import_repo: Any,
+        quarantine_repo: Any,
+        version_repo: Any,
         lakehouse_writer: ParquetLakehouseWriter,
-        period_repo: BillingPeriodRepository | None = None,
-        recon_repo: ReconciliationRepository | None = None,
+        period_repo: Any | None = None,
+        recon_repo: Any | None = None,
         lock_manager: IngestionLockManager | None = None,
+        raw_vault: RawVaultManager | None = None,
     ) -> None:
         self.import_repo = import_repo
         self.quarantine_repo = quarantine_repo
@@ -217,6 +212,7 @@ class IngestionPipeline:
         self.period_repo = period_repo
         self.recon_repo = recon_repo
         self.lock_manager = lock_manager or IngestionLockManager()
+        self.raw_vault = raw_vault or RawVaultManager(lakehouse_writer.data_root)
 
     @staticmethod
     def _read_parquet_safe(fpath: Path) -> list[dict[str, Any]]:
@@ -264,6 +260,16 @@ class IngestionPipeline:
             msg = f"Compressed archive ({raw_size}B) exceeds limit of {MAX_COMPRESSED_SIZE}B."
             raise PayloadLimitExceededError(msg)
 
+        # State 01: Store raw artifact into immutable raw vault
+        raw_object_key: str | None = None
+        if raw_size > 0:
+            vault_artifact = self.raw_vault.store_raw_artifact(
+                organization_id=organization_id,
+                raw_payload=raw_payload,
+                filename=safe_name,
+            )
+            raw_object_key = vault_artifact.object_key
+
         # Register initial import job in RECEIVED state
         job = self.import_repo.create(
             organization_id=organization_id,
@@ -272,6 +278,7 @@ class IngestionPipeline:
             file_sha256=file_sha256,
             raw_byte_size=raw_size,
             cloud_account_id=cloud_account_id,
+            raw_object_key=raw_object_key,
         )
         job_id = job.id
 
@@ -401,16 +408,23 @@ class IngestionPipeline:
                 if overlapping:
                     base_import = overlapping[0]
                     # Query active parquet files for baseline import
-                    manifest_rows = self.import_repo.db.execute_query(
-                        """
-                        SELECT file_path FROM parquet_manifest
-                        WHERE organization_id = ? AND import_id = ? AND status = 'ACTIVE';
-                        """,
-                        (organization_id, base_import.id),
-                    )
+                    if hasattr(self.import_repo, "get_active_manifest_paths"):
+                        manifest_paths = self.import_repo.get_active_manifest_paths(
+                            organization_id, base_import.id
+                        )
+                    else:
+                        manifest_rows = self.import_repo.db.execute_query(
+                            """
+                            SELECT file_path FROM parquet_manifest
+                            WHERE organization_id = ? AND import_id = ? AND status = 'ACTIVE';
+                            """,
+                            (organization_id, base_import.id),
+                        )
+                        manifest_paths = [str(r["file_path"]) for r in manifest_rows]
+
                     base_records: list[dict[str, Any]] = []
-                    for m_row in manifest_rows:
-                        stored_path = Path(m_row["file_path"])
+                    for f_rel in manifest_paths:
+                        stored_path = Path(f_rel)
                         fpath = (
                             stored_path
                             if stored_path.is_absolute()
@@ -512,6 +526,7 @@ class IngestionPipeline:
                 currency=next(iter(currency_set)) if currency_set else "USD",
                 created_at=datetime.now(UTC).isoformat(),
                 format_version="FOCUS-1.2",
+                raw_object_key=raw_object_key,
                 files=[
                     ManifestFileEntry(
                         partition=committed_chunk.partition_date,
@@ -569,8 +584,17 @@ class IngestionPipeline:
                 raw_billed_cost_sum,
             )
 
+            # Invalidate analytical cache so next query reads new Parquet partition
+            try:
+                from veltrix_daemon.analytics.connection import DuckDBTenantManager
+
+                if DuckDBTenantManager._instance is not None:
+                    DuckDBTenantManager.get_instance().invalidate_tenant(organization_id)
+            except Exception:
+                pass
+
             updated = self.import_repo.get_by_id(organization_id, job_id)
-            return updated if updated else job
+            return cast(BillingImport, updated if updated else job)
 
         except DuplicateImportCancelledError:
             # Already set to CANCELLED in DB

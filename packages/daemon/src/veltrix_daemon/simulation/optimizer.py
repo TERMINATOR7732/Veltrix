@@ -20,7 +20,7 @@ import logging
 import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Any
+from typing import Any, ClassVar
 
 from veltrix_daemon.resources.models import RightsizingRecommendation
 from veltrix_daemon.simulation.models import (
@@ -131,10 +131,17 @@ def check_stability_hysteresis(
 class RightsizingOptimizerEngine:
     """Coordinates Pareto rightsizing, headroom enforcement, and safe execution."""
 
+    _shared_locks: ClassVar[dict[str, str]] = {}
+
     def __init__(self, mandatory_headroom_buffer: float = 0.25) -> None:
         self.mandatory_headroom_buffer = mandatory_headroom_buffer
         # In-memory execution mutex locks: resource_id -> action_id
-        self._active_locks: dict[str, str] = {}
+        self._active_locks = self._shared_locks
+
+    @classmethod
+    def clear_locks(cls) -> None:
+        """Clear all active execution mutex locks."""
+        cls._shared_locks.clear()
 
     def validate_cost_metadata(self, sku_pricing: Decimal | None) -> None:
         """Enforce guard against missing or zero cost metadata (SCN-P07-2-020)."""
@@ -282,6 +289,10 @@ class RightsizingOptimizerEngine:
             raise PostInterventionWindowShorteningError("Intervention timestamp is missing.")
 
         intervention_dt = datetime.fromisoformat(action.intervention_timestamp)
+        if intervention_dt.tzinfo is None and now.tzinfo is not None:
+            intervention_dt = intervention_dt.replace(tzinfo=UTC)
+        elif intervention_dt.tzinfo is not None and now.tzinfo is None:
+            now = now.replace(tzinfo=UTC)
         elapsed_days = (now - intervention_dt).total_seconds() / 86400.0
 
         if elapsed_days < action.post_intervention_window_days:

@@ -2,22 +2,28 @@
 
 Implements WP-05.1, WP-05.4, SCN-P07-023, SCN-P07-024, SCN-P07-026, SCN-P07-2-015:
 - Hive partition path resolution and pruning based on time boundaries.
-- Columnar filter pushdown and projection optimization.
+- Columnar filter pushdown, projection optimization, and schema evolution.
 - Safe parameter binding protecting against SQL injection.
 - Pseudo-dimension catchment (COALESCE for NULL dimensions).
 - Top-line aggregate reconciliation ensuring mathematical conservation.
+- Currency-aware multi-dimensional aggregation preserving native currency boundaries.
+- Path traversal defense verifying partition containment within tenant boundaries.
 """
 
 from __future__ import annotations
 
 import logging
+import re
 import time
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from veltrix_daemon.analytics.connection import DuckDBConnectionManager
+from veltrix_daemon.analytics.connection import (
+    DuckDBConnectionManager,
+    DuckDBTenantManager,
+)
 from veltrix_daemon.analytics.models import (
     CostExplorerQueryRequest,
     CostExplorerQueryResponse,
@@ -26,19 +32,24 @@ from veltrix_daemon.analytics.models import (
     TimeBasis,
 )
 from veltrix_daemon.analytics.views import register_analytical_views
-from veltrix_daemon.storage.db import DatabaseManager
 
 logger = logging.getLogger("veltrix_daemon.analytics.engine")
+
+_VALID_TAG_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 # Allowlisted dimensions for safe query construction
 ALLOWED_DIMENSIONS = {
     "BillingAccountId",
     "BillingAccountName",
     "BillingCurrency",
+    "BillingPeriodStart",
+    "BillingPeriodEnd",
     "ChargeCategory",
     "ChargeClass",
     "ChargeDescription",
     "ChargeFrequency",
+    "ChargePeriodStart",
+    "ChargePeriodEnd",
     "InvoiceIssuerName",
     "PricingCategory",
     "PricingUnit",
@@ -58,6 +69,9 @@ ALLOWED_DIMENSIONS = {
     "x_DiscountId",
     "x_OfferId",
     "x_BillingUnitId",
+    "x_Project",
+    "x_Environment",
+    "x_Team",
 }
 
 # Allowlisted metric columns
@@ -80,8 +94,8 @@ class CostExplorerEngine:
 
     def __init__(
         self,
-        connection_manager: DuckDBConnectionManager,
-        db_manager: DatabaseManager | None = None,
+        connection_manager: DuckDBTenantManager | DuckDBConnectionManager,
+        db_manager: Any | None = None,
     ) -> None:
         self.conn_mgr = connection_manager
         self.db = db_manager
@@ -94,8 +108,14 @@ class CostExplorerEngine:
     ) -> list[Path]:
         """Resolve active Parquet partition paths, pruning outside date bounds.
 
-        Satisfies WP-05.1, SCN-P07-023, and SCN-P07-2-015.
+        Satisfies WP-05.1, SCN-P07-023, and SCN-P07-2-015 with path-traversal defenses.
         """
+        # Validate tenant isolation boundary
+        if ".." in organization_id or "/" in organization_id or "\\" in organization_id:
+            raise QueryValidationError(f"Invalid organization ID: '{organization_id}'")
+
+        tenant_base = (self.conn_mgr.data_root / "organizations" / organization_id).resolve()
+
         # Determine year-month span
         try:
             start_dt = datetime.fromisoformat(start_date)
@@ -106,64 +126,87 @@ class CostExplorerEngine:
         start_period = f"{start_dt.year:04d}-{start_dt.month:02d}"
         end_period = f"{end_dt.year:04d}-{end_dt.month:02d}"
 
+        raw_paths: list[Path] = []
+
         # If SQLite control plane is available, query parquet_manifest for active partitions
-        if self.db is not None:
-            rows = self.db.execute_query(
-                """
-                SELECT file_path FROM parquet_manifest
-                WHERE organization_id = ?
-                  AND status = 'ACTIVE'
-                  AND partition_date >= ?
-                  AND partition_date <= ?;
-                """,
-                (organization_id, start_period, end_period),
-            )
-            paths: list[Path] = []
-            for r in rows:
-                p = Path(r["file_path"])
-                full_p = p if p.is_absolute() else self.conn_mgr.data_root / p
-                if full_p.exists():
-                    paths.append(full_p)
-            return sorted(paths)
+        if self.db is not None and hasattr(self.db, "execute_query"):
+            try:
+                rows = self.db.execute_query(
+                    """
+                    SELECT file_path FROM parquet_manifest
+                    WHERE organization_id = ?
+                      AND status = 'ACTIVE'
+                      AND partition_date >= ?
+                      AND partition_date <= ?;
+                    """,
+                    (organization_id, start_period, end_period),
+                )
+                for r in rows:
+                    p = Path(r["file_path"])
+                    full_p = p if p.is_absolute() else self.conn_mgr.data_root / p
+                    if full_p.exists() and full_p.stat().st_size > 0:
+                        raw_paths.append(full_p)
+            except Exception as exc:
+                logger.debug("Failed manifest lookup via SQLite, using filesystem: %s", exc)
 
         # Fallback: Filesystem directory crawler
-        base_dir = (
-            self.conn_mgr.data_root / "organizations" / organization_id / "parquet" / "billing"
-        )
-        if not base_dir.exists():
-            return []
+        if not raw_paths:
+            base_dir = (
+                self.conn_mgr.data_root / "organizations" / organization_id / "parquet" / "billing"
+            )
+            if base_dir.exists():
+                for year_dir in base_dir.glob("year=*"):
+                    if not year_dir.is_dir():
+                        continue
+                    try:
+                        y_val = int(year_dir.name.split("=")[1])
+                    except ValueError:
+                        continue
 
-        matched_paths: list[Path] = []
-        for year_dir in base_dir.glob("year=*"):
-            if not year_dir.is_dir():
-                continue
-            try:
-                y_val = int(year_dir.name.split("=")[1])
-            except ValueError:
-                continue
+                    for month_dir in year_dir.glob("month=*"):
+                        if not month_dir.is_dir():
+                            continue
+                        try:
+                            m_val = int(month_dir.name.split("=")[1])
+                        except ValueError:
+                            continue
 
-            for month_dir in year_dir.glob("month=*"):
-                if not month_dir.is_dir():
-                    continue
-                try:
-                    m_val = int(month_dir.name.split("=")[1])
-                except ValueError:
-                    continue
+                        period_key = f"{y_val:04d}-{m_val:02d}"
+                        if start_period <= period_key <= end_period:
+                            for parquet_file in month_dir.glob("*.parquet"):
+                                if parquet_file.is_file() and parquet_file.stat().st_size > 0:
+                                    raw_paths.append(parquet_file)
 
-                period_key = f"{y_val:04d}-{m_val:02d}"
-                # Prune partitions outside boundary
-                if start_period <= period_key <= end_period:
-                    for parquet_file in month_dir.glob("*.parquet"):
-                        matched_paths.append(parquet_file)
+        # Verify strict tenant containment and absence of symlinks for all resolved paths
+        sanitized_paths: list[Path] = []
+        for p in raw_paths:
+            resolved_p = p.resolve()
+            if not resolved_p.is_relative_to(tenant_base):
+                raise QueryValidationError(
+                    f"Cross-tenant isolation violation: partition '{p}' is outside tenant boundary."
+                )
+            if p.is_symlink():
+                raise QueryValidationError(
+                    f"Symlink security violation: partition '{p}' is a symlink."
+                )
+            sanitized_paths.append(resolved_p)
 
-        return sorted(matched_paths)
+        return sorted(sanitized_paths)
+
+    @staticmethod
+    def _validate_tag_key(raw_dim: str) -> str:
+        """Strictly validate tag keys to prevent DuckDB SQL injection via Tags.* expressions."""
+        tag_key = raw_dim[5:].strip()
+        if not _VALID_TAG_KEY_RE.fullmatch(tag_key):
+            raise QueryValidationError(f"Invalid tag key in dimension or filter: {raw_dim}")
+        return tag_key
 
     def execute_query(
         self,
         organization_id: str,
         request: CostExplorerQueryRequest,
     ) -> CostExplorerQueryResponse:
-        """Execute validated analytical query over pruned partitions."""
+        """Execute validated analytical query over pruned partitions with currency awareness."""
         t_start = time.perf_counter()
 
         # 1. Resolve and prune partitions
@@ -177,10 +220,7 @@ class CostExplorerEngine:
         sanitized_dims: list[tuple[str, str]] = []  # (sql_expr, alias)
         for dim in request.dimensions:
             if dim.startswith("Tags."):
-                tag_key = dim[5:].strip()
-                valid_chars = tag_key.isalnum() or "_" in tag_key or "-" in tag_key
-                if not tag_key or not valid_chars:
-                    raise QueryValidationError(f"Invalid tag key in dimension: {dim}")
+                tag_key = self._validate_tag_key(dim)
                 alias = f"tag_{tag_key.replace('-', '_')}"
                 sanitized_dims.append((f"COALESCE(Tags['{tag_key}'], '(Untagged)')", alias))
             elif dim in ALLOWED_DIMENSIONS:
@@ -225,10 +265,13 @@ class CostExplorerEngine:
 
         for f in request.filters:
             dim_name = f.dimension
-            if dim_name not in ALLOWED_DIMENSIONS and not dim_name.startswith("Tags."):
+            if dim_name.startswith("Tags."):
+                tag_key = self._validate_tag_key(dim_name)
+                col_expr = f"Tags['{tag_key}']"
+            elif dim_name in ALLOWED_DIMENSIONS:
+                col_expr = dim_name
+            else:
                 raise QueryValidationError(f"Invalid filter dimension: {dim_name}")
-
-            col_expr = f"Tags['{dim_name[5:]}']" if dim_name.startswith("Tags.") else dim_name
 
             if f.operator == FilterOperator.EQUALS:
                 where_clauses.append(f"{col_expr} = ?")
@@ -289,38 +332,58 @@ class CostExplorerEngine:
         LIMIT {request.limit};
         """
 
-        # Top-line total query for reconciliation
+        # Top-line total query grouped by BillingCurrency to prevent cross-currency aggregation
         total_selects = [
             f"CAST(SUM({m}) AS {ALLOWED_METRICS[m]}) AS {m}" for m in sanitized_metrics
         ]
         total_sql = f"""
-        SELECT {", ".join(total_selects)}, COUNT(*) AS total_rows
+        SELECT
+            COALESCE(BillingCurrency, 'USD') AS BillingCurrency,
+            {", ".join(total_selects)},
+            COUNT(*) AS total_rows
         FROM v_billing_charges
-        WHERE {where_sql};
+        WHERE {where_sql}
+        GROUP BY 1;
         """
 
         # 6. Execute via DuckDB Connection Manager
         with self.conn_mgr.read_connection(organization_id) as conn:
-            # Register active Parquet views for this tenant session
-            # Register active Parquet views for this tenant session under tenant mutex
-            with self.conn_mgr.get_tenant_lock(organization_id):
-                register_analytical_views(conn, partition_paths)
+            # Check analytical view cache validity
+            if not self.conn_mgr.is_cache_valid(organization_id, partition_paths):
+                with self.conn_mgr.get_tenant_lock(organization_id):
+                    register_analytical_views(conn, partition_paths)
+                    self.conn_mgr.update_cache_state(organization_id, partition_paths)
 
             # Execute top-line total
             total_cur = conn.cursor()
             try:
                 total_cur.execute(total_sql, params)
-                total_row = total_cur.fetchone()
+                total_rows = total_cur.fetchall()
             finally:
                 total_cur.close()
 
-            totals: dict[str, str] = {}
+            # Process currency-aware totals
+            totals_by_currency: dict[str, dict[str, str]] = {}
             total_scanned = 0
-            if total_row:
-                for idx, m in enumerate(sanitized_metrics):
-                    val = total_row[idx]
-                    totals[m] = f"{Decimal(str(val if val is not None else 0)):.6f}"
-                total_scanned = int(total_row[len(sanitized_metrics)] or 0)
+            primary_totals: dict[str, str] = dict.fromkeys(sanitized_metrics, "0.000000")
+            primary_currency = "USD"
+
+            if total_rows:
+                for t_row in total_rows:
+                    curr = str(t_row[0])
+                    curr_totals: dict[str, str] = {}
+                    for idx, m in enumerate(sanitized_metrics):
+                        val = t_row[idx + 1]
+                        curr_totals[m] = f"{Decimal(str(val if val is not None else 0)):.6f}"
+                    totals_by_currency[curr] = curr_totals
+                    total_scanned += int(t_row[len(sanitized_metrics) + 1] or 0)
+
+                # Set primary totals
+                primary_currency = total_rows[0][0]
+                primary_totals = totals_by_currency[primary_currency]
+
+            # If multi-currency, report MULTI
+            currency_code = primary_currency if len(totals_by_currency) <= 1 else "MULTI"
 
             # Execute multi-dimensional breakdown query
             cur = conn.cursor()
@@ -356,11 +419,14 @@ class CostExplorerEngine:
         t_end = time.perf_counter()
         execution_time_ms = round((t_end - t_start) * 1000.0, 2)
 
-        # 8. Check mathematical conservation
+        # 8. Check mathematical conservation (for single-currency or within limit)
         is_conserved = True
-        if "EffectiveCost" in totals and len(result_data) < request.limit:
-            top_eff = Decimal(totals["EffectiveCost"])
-            # If all rows returned (not truncated by limit), sums must match
+        if (
+            len(totals_by_currency) <= 1
+            and "EffectiveCost" in primary_totals
+            and len(result_data) < request.limit
+        ):
+            top_eff = Decimal(primary_totals["EffectiveCost"])
             if abs(top_eff - breakdown_effective_sum) > Decimal("0.000010"):
                 is_conserved = False
                 logger.warning(
@@ -372,8 +438,9 @@ class CostExplorerEngine:
         return CostExplorerQueryResponse(
             execution_time_ms=execution_time_ms,
             rows_scanned=total_scanned,
-            currency="USD",
-            total=totals,
+            currency=currency_code,
+            total=primary_totals,
+            totals_by_currency=totals_by_currency if len(totals_by_currency) > 1 else None,
             data=result_data,
             reconciliation_conserved=is_conserved,
         )

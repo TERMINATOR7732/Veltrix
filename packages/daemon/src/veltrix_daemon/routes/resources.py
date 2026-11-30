@@ -7,7 +7,9 @@ Implements MS-07 API Contracts:
 - Non-parametric Utilization Profiling and Burstiness Detection.
 - Orphaned Resource Waste Detection.
 - Headroom-constrained Rightsizing Recommendations.
-All routes strictly enforce Permission.RESOURCES_READ and tenant context boundaries.
+GET/read-only routes enforce Permission.RESOURCES_READ (all roles including READ_ONLY_VIEWER).
+POST/write routes enforce Permission.RESOURCES_WRITE (ORG_OWNER, ORG_ADMIN,
+INFRASTRUCTURE_ANALYST only).
 """
 
 from __future__ import annotations
@@ -20,15 +22,24 @@ from fastapi import APIRouter, HTTPException, Query, status
 from veltrix_daemon.api.dependencies import (
     ResourceServiceDep,
     ResourcesReadDep,
+    ResourcesWriteDep,
 )
-from veltrix_daemon.resources.metrics import InvalidMetricNameError
+from veltrix_daemon.resources.metrics import (
+    InvalidMetricNameError,
+    InvalidMetricValueError,
+)
 from veltrix_daemon.resources.models import (
     CanonicalResourceIdentity,
+    IdleResourceFinding,
     MetricSample,
+    MetricsIngestionStatus,
     OrphanFinding,
+    ResourceCostCorrelation,
+    ResourceEvidencePackage,
     ResourceRelationship,
     ResourceType,
     RightsizingRecommendation,
+    TopologyGraphSummary,
     UtilizationProfile,
     WorkloadClass,
 )
@@ -69,7 +80,7 @@ def _verify_org_match(org_id: str, context: TenantContext) -> None:
 )
 def register_resource(
     resource: CanonicalResourceIdentity,
-    context: ResourcesReadDep,
+    context: ResourcesWriteDep,
     service: ResourceServiceDep,
     organization_id: str | None = None,
 ) -> CanonicalResourceIdentity:
@@ -83,6 +94,10 @@ def register_resource(
             resource=resource,
             context=context,
         )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except CrossTenantTopologyError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except (AuthorizationError, AccessDeniedError) as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
 
@@ -104,17 +119,20 @@ def list_resources(
     resource_type: Annotated[
         ResourceType | None, Query(description="Filter by resource type")
     ] = None,
+    limit: Annotated[int, Query(ge=1, le=1000, description="Max items to return")] = 100,
+    offset: Annotated[int, Query(ge=0, description="Items to skip")] = 0,
 ) -> list[CanonicalResourceIdentity]:
     target_org = organization_id or context.organization_id
     if organization_id:
         _verify_org_match(organization_id, context)
 
     try:
-        return service.list_resources(
+        all_res = service.list_resources(
             organization_id=target_org,
             context=context,
             resource_type=resource_type,
         )
+        return all_res[offset : offset + limit]
     except (AuthorizationError, AccessDeniedError) as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
 
@@ -136,7 +154,7 @@ def list_resources(
 )
 def add_relationship(
     relationship: ResourceRelationship,
-    context: ResourcesReadDep,
+    context: ResourcesWriteDep,
     service: ResourceServiceDep,
     organization_id: str | None = None,
 ) -> ResourceRelationship:
@@ -150,6 +168,8 @@ def add_relationship(
             relationship=relationship,
             context=context,
         )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except CrossTenantTopologyError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except (AuthorizationError, AccessDeniedError) as exc:
@@ -181,6 +201,31 @@ def list_relationships(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
 
 
+@router.get(
+    "/api/v1/resources/topology/summary",
+    response_model=TopologyGraphSummary,
+    summary="Get topology graph structural summary",
+)
+@router.get(
+    "/api/v1/organizations/{organization_id}/resources/topology/summary",
+    response_model=TopologyGraphSummary,
+    summary="Get topology graph structural summary (hierarchical alias)",
+)
+def get_topology_summary(
+    context: ResourcesReadDep,
+    service: ResourceServiceDep,
+    organization_id: str | None = None,
+) -> TopologyGraphSummary:
+    target_org = organization_id or context.organization_id
+    if organization_id:
+        _verify_org_match(organization_id, context)
+
+    try:
+        return service.get_topology_summary(organization_id=target_org, context=context)
+    except (AuthorizationError, AccessDeniedError) as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+
+
 # --- 3. Metric Ingestion & Retention ---
 
 
@@ -198,7 +243,7 @@ def list_relationships(
 )
 def ingest_metrics(
     samples: list[MetricSample],
-    context: ResourcesReadDep,
+    context: ResourcesWriteDep,
     service: ResourceServiceDep,
     organization_id: str | None = None,
 ) -> dict[str, Any]:
@@ -213,8 +258,33 @@ def ingest_metrics(
             context=context,
         )
         return {"status": "SUCCESS", "ingested_count": count}
-    except InvalidMetricNameError as exc:
+    except (InvalidMetricNameError, InvalidMetricValueError) as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except (AuthorizationError, AccessDeniedError) as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+
+
+@router.get(
+    "/api/v1/resources/metrics/status",
+    response_model=MetricsIngestionStatus,
+    summary="Get metrics collection, rollup status and freshness",
+)
+@router.get(
+    "/api/v1/organizations/{organization_id}/resources/metrics/status",
+    response_model=MetricsIngestionStatus,
+    summary="Get metrics collection status (hierarchical alias)",
+)
+def get_metrics_status(
+    context: ResourcesReadDep,
+    service: ResourceServiceDep,
+    organization_id: str | None = None,
+) -> MetricsIngestionStatus:
+    target_org = organization_id or context.organization_id
+    if organization_id:
+        _verify_org_match(organization_id, context)
+
+    try:
+        return service.get_metrics_status(organization_id=target_org, context=context)
     except (AuthorizationError, AccessDeniedError) as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
 
@@ -230,7 +300,7 @@ def ingest_metrics(
     summary="Execute 90-day metric retention purge (hierarchical alias)",
 )
 def purge_metrics(
-    context: ResourcesReadDep,
+    context: ResourcesWriteDep,
     service: ResourceServiceDep,
     organization_id: str | None = None,
     retention_days: Annotated[int, Query(description="Retention threshold in days")] = 90,
@@ -319,6 +389,34 @@ def scan_or_list_orphans(
 
 
 @router.get(
+    "/api/v1/resources/idle",
+    response_model=list[IdleResourceFinding],
+    summary="Detect and list idle or underutilized resources",
+)
+@router.get(
+    "/api/v1/organizations/{organization_id}/resources/idle",
+    response_model=list[IdleResourceFinding],
+    summary="Detect and list idle resources (hierarchical alias)",
+)
+def get_idle_resources(
+    context: ResourcesReadDep,
+    service: ResourceServiceDep,
+    organization_id: str | None = None,
+    min_samples: Annotated[int, Query(description="Minimum required samples", ge=1)] = 14,
+) -> list[IdleResourceFinding]:
+    target_org = organization_id or context.organization_id
+    if organization_id:
+        _verify_org_match(organization_id, context)
+
+    try:
+        return service.get_idle_resources(
+            organization_id=target_org, context=context, min_samples=min_samples
+        )
+    except (AuthorizationError, AccessDeniedError) as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+
+
+@router.get(
     "/api/v1/resources/{resource_id}",
     response_model=CanonicalResourceIdentity,
     summary="Retrieve canonical resource identity by ID",
@@ -345,6 +443,72 @@ def get_resource(
             detail=f"Resource '{resource_id}' not found in organization '{target_org}'.",
         )
     return res
+
+
+@router.get(
+    "/api/v1/resources/{resource_id}/cost",
+    response_model=ResourceCostCorrelation,
+    summary="Correlate resource identity with actual FOCUS 1.2 billing records",
+)
+@router.get(
+    "/api/v1/organizations/{organization_id}/resources/{resource_id}/cost",
+    response_model=ResourceCostCorrelation,
+    summary="Correlate resource identity with billing records (hierarchical alias)",
+)
+def get_resource_cost(
+    resource_id: str,
+    context: ResourcesReadDep,
+    service: ResourceServiceDep,
+    organization_id: str | None = None,
+    cost_basis: Annotated[str, Query(description="Cost basis: EFFECTIVE or BILLED")] = "EFFECTIVE",
+    currency: Annotated[str, Query(description="Native currency code")] = "USD",
+) -> ResourceCostCorrelation:
+    target_org = organization_id or context.organization_id
+    if organization_id:
+        _verify_org_match(organization_id, context)
+
+    try:
+        return service.get_resource_cost_correlation(
+            organization_id=target_org,
+            resource_id=resource_id,
+            cost_basis=cost_basis,
+            currency=currency,
+            context=context,
+        )
+    except (AuthorizationError, AccessDeniedError) as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+
+
+@router.get(
+    "/api/v1/resources/{resource_id}/evidence",
+    response_model=ResourceEvidencePackage,
+    summary="Retrieve comprehensive resource evidence package",
+)
+@router.get(
+    "/api/v1/organizations/{organization_id}/resources/{resource_id}/evidence",
+    response_model=ResourceEvidencePackage,
+    summary="Retrieve resource evidence package (hierarchical alias)",
+)
+def get_resource_evidence(
+    resource_id: str,
+    context: ResourcesReadDep,
+    service: ResourceServiceDep,
+    organization_id: str | None = None,
+) -> ResourceEvidencePackage:
+    target_org = organization_id or context.organization_id
+    if organization_id:
+        _verify_org_match(organization_id, context)
+
+    try:
+        return service.get_resource_evidence(
+            organization_id=target_org,
+            resource_id=resource_id,
+            context=context,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except (AuthorizationError, AccessDeniedError) as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
 
 
 # --- 6. Rightsizing Recommendations ---

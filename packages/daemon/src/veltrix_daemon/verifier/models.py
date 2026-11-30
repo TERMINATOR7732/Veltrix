@@ -232,16 +232,6 @@ class LedgerCheckpointDTO(BaseModel):
     public_key_b64: str | None = None
 
 
-class MerkleAuditProof(BaseModel):
-    """RFC 6962 audit proof for resource-level inclusion verification."""
-
-    leaf_index: int
-    leaf_hash: str
-    audit_path: list[tuple[str, str]]  # (direction 'L'/'R', sibling_hash_hex)
-    root_hash: str
-    is_valid: bool = True
-
-
 # --- API Request & Response Contracts ---
 
 

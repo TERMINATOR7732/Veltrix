@@ -10,6 +10,7 @@ Implements WP-07.1, WP-07.2, SCN-P07-032, SCN-P07-033, SCN-P07-2-018, SCN-P07-2-
 from __future__ import annotations
 
 import logging
+import math
 import re
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -26,6 +27,10 @@ FORBIDDEN_CHARACTERS = re.compile(r"[;\"\'<>\\`\x00-\x1f\x7f-\xff]")
 
 class InvalidMetricNameError(ValueError):
     """Raised when a metric name contains invalid or malicious characters."""
+
+
+class InvalidMetricValueError(ValueError):
+    """Raised when a metric sample value is NaN, infinite, or violates its physical unit range."""
 
 
 def sanitize_metric_name(name: str) -> str:
@@ -56,6 +61,70 @@ def sanitize_metric_name(name: str) -> str:
         )
 
     return clean_name
+
+
+def normalize_metric_sample(sample: MetricSample) -> MetricSample:
+    """Normalize, validate, and preserve provenance for a single metric sample.
+
+    - Validates timestamp format.
+    - Validates and sanitizes metric name.
+    - Rejects NaN and infinite values.
+    - Validates unit-specific physical bounds.
+    - Preserves original source_value and source_unit.
+    - Normalizes percentages (0-100%) to ratio [0.0, 1.0].
+    """
+    if math.isnan(sample.value) or math.isinf(sample.value):
+        raise InvalidMetricValueError(
+            f"Metric '{sample.metric_name}' value cannot be NaN or infinite: {sample.value}"
+        )
+
+    clean_name = sanitize_metric_name(sample.metric_name)
+
+    # Validate timestamp
+    try:
+        parse_iso_timestamp(sample.timestamp)
+    except Exception as exc:
+        raise InvalidMetricValueError(
+            f"Invalid timestamp format '{sample.timestamp}': {exc}"
+        ) from exc
+
+    norm_value = sample.value
+    norm_unit = sample.unit.strip() if sample.unit else ""
+    source_val = sample.source_value if sample.source_value is not None else sample.value
+    source_u = sample.source_unit if sample.source_unit is not None else sample.unit
+
+    u_lower = norm_unit.lower()
+    if u_lower in ("%", "pct", "percent", "percentage"):
+        if norm_value < 0.0 or norm_value > 100.0:
+            raise InvalidMetricValueError(
+                f"Percentage metric '{clean_name}' value {norm_value} "
+                "out of physical range [0.0, 100.0]."
+            )
+        norm_value = round(norm_value / 100.0, 6)
+        norm_unit = "ratio"
+    elif u_lower in ("ratio", "fraction"):
+        if norm_value < 0.0 or norm_value > 1.0:
+            raise InvalidMetricValueError(
+                f"Ratio metric '{clean_name}' value {norm_value} out of physical range [0.0, 1.0]."
+            )
+        norm_value = round(norm_value, 6)
+    elif u_lower in ("bytes", "bytes/sec", "bytes_per_sec", "iops", "count"):
+        if norm_value < 0.0:
+            raise InvalidMetricValueError(
+                f"Metric '{clean_name}' value {norm_value} "
+                f"cannot be negative for unit '{sample.unit}'."
+            )
+        norm_value = round(norm_value, 6)
+
+    return sample.model_copy(
+        update={
+            "metric_name": clean_name,
+            "value": norm_value,
+            "unit": norm_unit,
+            "source_value": source_val,
+            "source_unit": source_u,
+        }
+    )
 
 
 def parse_iso_timestamp(ts_str: str) -> datetime:

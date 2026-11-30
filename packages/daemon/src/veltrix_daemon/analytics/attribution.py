@@ -81,6 +81,8 @@ class AllocatedEntityShare(BaseModel):
     allocated_cost: str
     allocated_cost_micros: int
     percentage: str
+    currency: str = "USD"
+    cost_basis: str = "EFFECTIVE"
     status: AllocationStatus = AllocationStatus.SUCCESS
 
 
@@ -118,6 +120,9 @@ class AllocationExecuteRequest(BaseModel):
     billing_period: str
     source_cost_override: str | None = None
     direct_spend_map: dict[str, str] | None = None
+    cost_basis: str = "EFFECTIVE"
+    currency: str = "USD"
+    dimension: str | None = None
 
 
 class AllocationRunReport(BaseModel):
@@ -128,6 +133,9 @@ class AllocationRunReport(BaseModel):
     rule_id: str
     rule_version: int = 1
     billing_period: str
+    cost_basis: str = "EFFECTIVE"
+    currency: str = "USD"
+    dimension: str | None = None
     total_source_cost: str
     total_source_cost_micros: int
     total_allocated_cost: str
@@ -138,6 +146,7 @@ class AllocationRunReport(BaseModel):
     method_applied: AllocationMethod
     shares: list[AllocatedEntityShare]
     unallocated_details: list[dict[str, Any]] = Field(default_factory=list)
+    provenance: dict[str, Any] = Field(default_factory=dict)
 
 
 def decimal_to_micros(amount: Decimal) -> int:
@@ -218,6 +227,8 @@ def allocate_cost_pool(
     direct_spend_map: dict[str, Decimal] | None = None,
     tag_key: str | None = None,
     line_item_tags: list[dict[str, Any]] | None = None,
+    currency: str = "USD",
+    cost_basis: str = "EFFECTIVE",
 ) -> tuple[list[AllocatedEntityShare], Decimal]:
     """Execute deterministic allocation of source_cost across targets.
 
@@ -350,11 +361,60 @@ def allocate_cost_pool(
                 allocated_cost=str(alloc_dec),
                 allocated_cost_micros=alloc_m,
                 percentage=str(pct),
+                currency=currency,
+                cost_basis=cost_basis,
                 status=AllocationStatus.SUCCESS,
             )
         )
 
     return shares, unallocated_residual
+
+
+def allocate_by_dimension(
+    dimension_spend_map: dict[str, Decimal],
+    total_pool: Decimal,
+    method: AllocationMethod = AllocationMethod.PROPORTIONAL,
+    currency: str = "USD",
+    cost_basis: str = "EFFECTIVE",
+) -> tuple[list[AllocatedEntityShare], Decimal]:
+    """Allocate an organizational cost pool across dimension groups using Hare-Niemeyer.
+
+    Guarantees:
+    1. Dimension values like '(None)' or None are segregated into unallocated residual.
+    2. Zero fabrication: does not invent or assume ownership for unallocated spend.
+    3. Mathematical conservation: sum(allocated) + unallocated_residual == total_pool.
+    """
+    valid_targets: list[AllocationTarget] = []
+    direct_map: dict[str, Decimal] = {}
+    unallocated_direct = Decimal("0.000000")
+
+    for raw_dim, spend in dimension_spend_map.items():
+        dim_str = str(raw_dim).strip() if raw_dim is not None else ""
+        if not dim_str or dim_str in ("(None)", "None", "Unallocated", "null", "undefined"):
+            unallocated_direct += spend
+            continue
+        valid_targets.append(
+            AllocationTarget(
+                target_id=dim_str,
+                target_name=dim_str,
+                weight=spend if spend > Decimal("0") else Decimal("1"),
+            )
+        )
+        direct_map[dim_str] = spend
+
+    if not valid_targets:
+        return [], total_pool
+
+    # Distribute total_pool across valid targets proportional to direct spend
+    shares, residual = allocate_cost_pool(
+        source_cost=total_pool,
+        method=method,
+        targets=valid_targets,
+        direct_spend_map=direct_map,
+        currency=currency,
+        cost_basis=cost_basis,
+    )
+    return shares, residual
 
 
 class HierarchicalAttributionTree:

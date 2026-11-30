@@ -4,19 +4,56 @@ Provides startup initialization gates, stale PID file recovery (SCN-P07-2-003),
 signal traps, and graceful shutdown orchestration (SCN-P07-003).
 """
 
+from __future__ import annotations
+
 import logging
 import os
 import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fastapi import FastAPI
 
 from veltrix_daemon.config import Settings
 
+if TYPE_CHECKING:
+    from veltrix_daemon.storage.db import DatabaseManager
+
 logger = logging.getLogger("veltrix_daemon.lifecycle")
+
+
+def ensure_sqlite_bootstrap(db_provider: DatabaseManager, settings: Settings) -> str:
+    """Idempotently bootstrap the default admin user and organization in SQLite."""
+    from veltrix_daemon.security.repositories import (
+        AuditRepository,
+        MembershipRepository,
+        OrganizationRepository,
+        SessionRepository,
+        UserRepository,
+    )
+    from veltrix_daemon.security.services import AuthService
+
+    auth_service = AuthService(
+        db=db_provider,
+        user_repo=UserRepository(db_provider),
+        org_repo=OrganizationRepository(db_provider),
+        membership_repo=MembershipRepository(db_provider),
+        session_repo=SessionRepository(db_provider),
+        audit_repo=AuditRepository(db_provider),
+        data_dir=settings.data_dir,
+        idle_timeout_hours=settings.session_idle_hours,
+        max_lifetime_hours=settings.session_max_hours,
+    )
+    _, org = auth_service.bootstrap_admin(
+        email=settings.bootstrap_admin_email,
+        password=settings.bootstrap_admin_password,
+        full_name="Platform Administrator",
+        org_name=settings.bootstrap_admin_org,
+        org_slug=settings.bootstrap_admin_org_slug,
+    )
+    return org.id
 
 
 def is_pid_running(pid: int) -> bool:
@@ -143,14 +180,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
         if isinstance(db_provider, DatabaseManager):
             app.state.db = db_provider
-            from veltrix_daemon.security.repositories import (
-                AuditRepository,
-                MembershipRepository,
-                OrganizationRepository,
-                SessionRepository,
-                UserRepository,
-            )
-            from veltrix_daemon.security.services import AuthService
             from veltrix_daemon.storage.migration import run_migrations
 
             applied = run_migrations(db_provider)
@@ -158,25 +187,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 logger.info("Database migrations applied successfully: %s", applied)
 
             # Startup Gate 4: Bootstrap Default Admin User & Organization (SQLite)
-            auth_service = AuthService(
-                db=db_provider,
-                user_repo=UserRepository(db_provider),
-                org_repo=OrganizationRepository(db_provider),
-                membership_repo=MembershipRepository(db_provider),
-                session_repo=SessionRepository(db_provider),
-                audit_repo=AuditRepository(db_provider),
-                data_dir=settings.data_dir,
-                idle_timeout_hours=settings.session_idle_hours,
-                max_lifetime_hours=settings.session_max_hours,
-            )
             try:
-                auth_service.bootstrap_admin(
-                    email=settings.bootstrap_admin_email,
-                    password=settings.bootstrap_admin_password,
-                    full_name="Platform Administrator",
-                    org_name=settings.bootstrap_admin_org,
-                    org_slug=settings.bootstrap_admin_org_slug,
-                )
+                ensure_sqlite_bootstrap(db_provider, settings)
             except Exception as exc:
                 logger.warning("Admin bootstrap skipped or failed: %s", exc)
 

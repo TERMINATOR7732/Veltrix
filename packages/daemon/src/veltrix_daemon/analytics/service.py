@@ -9,6 +9,7 @@ Implements WP-05.5:
 
 from __future__ import annotations
 
+import calendar
 import json
 import logging
 import uuid
@@ -22,6 +23,7 @@ from veltrix_daemon.analytics.anomaly import (
     AnomalyStatus,
     CostAnomaly,
     CUSUMDetector,
+    ModifiedZScoreDetector,
 )
 from veltrix_daemon.analytics.attribution import (
     AllocationError,
@@ -34,9 +36,15 @@ from veltrix_daemon.analytics.attribution import (
     decimal_to_micros,
 )
 from veltrix_daemon.analytics.connection import DuckDBConnectionManager
-from veltrix_daemon.analytics.engine import CostExplorerEngine
+from veltrix_daemon.analytics.engine import (
+    ALLOWED_DIMENSIONS,
+    CostExplorerEngine,
+    QueryValidationError,
+)
 from veltrix_daemon.analytics.forecasting import (
+    BacktestReport,
     ForecastResult,
+    rolling_origin_backtest,
     run_forecasting_engine,
 )
 from veltrix_daemon.analytics.kpi import (
@@ -46,11 +54,19 @@ from veltrix_daemon.analytics.kpi import (
     calculate_unit_cost,
 )
 from veltrix_daemon.analytics.models import (
+    ChargeCategorySpendItem,
     CostExplorerQueryRequest,
     CostExplorerQueryResponse,
     DailySpendItem,
+    DatasetReadinessResponse,
+    DimensionInfo,
+    DimensionsResponse,
+    Granularity,
+    PeriodComparisonItem,
+    PeriodComparisonResponse,
     ServiceSpendItem,
     SpendSummaryResponse,
+    calculate_percentage_variance,
 )
 from veltrix_daemon.analytics.views import register_analytical_views
 from veltrix_daemon.security.models import (
@@ -304,6 +320,268 @@ class AnalyticsService:
             daily_trend=daily_items,
         )
 
+    def get_charge_category_spend(
+        self,
+        organization_id: str,
+        start_date: str,
+        end_date: str,
+        context: TenantContext | InternalWorkerContext | None,
+        limit: int = 50,
+    ) -> list[ChargeCategorySpendItem]:
+        """Fetch spend breakdown grouped by charge category and billing period."""
+        enforce_analytics_authorization(
+            organization_id=organization_id,
+            required_permission=Permission.COSTS_READ,
+            worker_operation="analytics:spend:charge_category",
+            context=context,
+            secret_service=self.secret_service,
+        )
+
+        partition_paths = self.engine.resolve_pruned_partitions(
+            organization_id=organization_id,
+            start_date=start_date,
+            end_date=end_date,
+        )
+
+        sql = f"""
+        SELECT
+            ChargeCategory,
+            ChargeDescription,
+            BillingCurrency,
+            CAST(billing_period AS VARCHAR) AS period_str,
+            CAST(SUM(total_effective_cost) AS DECIMAL(18, 6)) AS effective_cost,
+            CAST(SUM(total_billed_cost) AS DECIMAL(18, 6)) AS billed_cost,
+            SUM(record_count) AS record_count
+        FROM ChargeCategorySpendView
+        GROUP BY 1, 2, 3, 4
+        ORDER BY effective_cost DESC
+        LIMIT {limit};
+        """
+
+        with self.conn_mgr.read_connection(organization_id) as conn:
+            if not self.conn_mgr.is_cache_valid(organization_id, partition_paths):
+                with self.conn_mgr.get_tenant_lock(organization_id):
+                    register_analytical_views(conn, partition_paths)
+                    self.conn_mgr.update_cache_state(organization_id, partition_paths)
+            cur = conn.cursor()
+            try:
+                cur.execute(sql)
+                rows = cur.fetchall()
+            finally:
+                cur.close()
+
+        items: list[ChargeCategorySpendItem] = []
+        for r in rows:
+            items.append(
+                ChargeCategorySpendItem(
+                    charge_category=str(r[0]),
+                    charge_description=str(r[1]),
+                    billing_currency=str(r[2]),
+                    billing_period=str(r[3]),
+                    effective_cost=f"{Decimal(str(r[4] or 0)):.6f}",
+                    billed_cost=f"{Decimal(str(r[5] or 0)):.6f}",
+                    record_count=int(r[6] or 0),
+                )
+            )
+        return items
+
+    def compare_billing_periods(
+        self,
+        organization_id: str,
+        base_period: str,
+        comparison_period: str,
+        context: TenantContext | InternalWorkerContext | None,
+        dimension: str = "ServiceName",
+        limit: int = 20,
+    ) -> PeriodComparisonResponse:
+        """Compare expenditure between two billing periods with dimensional breakdown."""
+        enforce_analytics_authorization(
+            organization_id=organization_id,
+            required_permission=Permission.COSTS_READ,
+            worker_operation="analytics:spend:period_comparison",
+            context=context,
+            secret_service=self.secret_service,
+        )
+
+        try:
+            b_parts = [int(p) for p in base_period.split("-")]
+            c_parts = [int(p) for p in comparison_period.split("-")]
+            b_last = calendar.monthrange(b_parts[0], b_parts[1])[1]
+            c_last = calendar.monthrange(c_parts[0], c_parts[1])[1]
+            b_start = f"{b_parts[0]:04d}-{b_parts[1]:02d}-01"
+            b_end = f"{b_parts[0]:04d}-{b_parts[1]:02d}-{b_last:02d}"
+            c_start = f"{c_parts[0]:04d}-{c_parts[1]:02d}-01"
+            c_end = f"{c_parts[0]:04d}-{c_parts[1]:02d}-{c_last:02d}"
+        except (ValueError, IndexError) as exc:
+            raise QueryValidationError(f"Invalid period format: {exc}. Expected YYYY-MM.") from exc
+
+        base_req = CostExplorerQueryRequest(
+            start_date=b_start,
+            end_date=b_end,
+            granularity=Granularity.TOTAL,
+            dimensions=[dimension],
+            metrics=["EffectiveCost", "BilledCost"],
+            limit=limit,
+        )
+        comp_req = CostExplorerQueryRequest(
+            start_date=c_start,
+            end_date=c_end,
+            granularity=Granularity.TOTAL,
+            dimensions=[dimension],
+            metrics=["EffectiveCost", "BilledCost"],
+            limit=limit,
+        )
+
+        base_res = self.engine.execute_query(organization_id, base_req)
+        comp_res = self.engine.execute_query(organization_id, comp_req)
+
+        base_tot = Decimal(base_res.total.get("EffectiveCost", "0.000000"))
+        comp_tot = Decimal(comp_res.total.get("EffectiveCost", "0.000000"))
+        net_delta = comp_tot - base_tot
+        pct_var = calculate_percentage_variance(comp_tot, base_tot)
+        pct_str = f"{pct_var:.2f}%" if pct_var is not None else None
+
+        base_map = {
+            str(r.get(dimension, "(None)")): Decimal(r.get("EffectiveCost", "0.000000"))
+            for r in base_res.data
+        }
+        comp_map = {
+            str(r.get(dimension, "(None)")): Decimal(r.get("EffectiveCost", "0.000000"))
+            for r in comp_res.data
+        }
+
+        all_keys = set(base_map.keys()) | set(comp_map.keys())
+        items: list[PeriodComparisonItem] = []
+        for k in all_keys:
+            dim_base = base_map.get(k, Decimal("0.000000"))
+            dim_comp = comp_map.get(k, Decimal("0.000000"))
+            dim_delta = dim_comp - dim_base
+            dim_pct = calculate_percentage_variance(dim_comp, dim_base)
+            items.append(
+                PeriodComparisonItem(
+                    dimension_value=k,
+                    base_effective_cost=f"{dim_base:.6f}",
+                    comparison_effective_cost=f"{dim_comp:.6f}",
+                    cost_delta=f"{dim_delta:.6f}",
+                    percentage_change=f"{dim_pct:.2f}%" if dim_pct is not None else None,
+                )
+            )
+
+        items.sort(key=lambda it: Decimal(it.comparison_effective_cost), reverse=True)
+
+        return PeriodComparisonResponse(
+            base_period=base_period,
+            comparison_period=comparison_period,
+            currency=comp_res.currency,
+            base_total_effective=f"{base_tot:.6f}",
+            comparison_total_effective=f"{comp_tot:.6f}",
+            net_delta=f"{net_delta:.6f}",
+            percentage_change=pct_str,
+            breakdown_dimension=dimension,
+            items=items[:limit],
+        )
+
+    def get_available_dimensions(
+        self,
+        organization_id: str,
+        context: TenantContext | InternalWorkerContext | None,
+    ) -> DimensionsResponse:
+        """Retrieve allowlisted analytical dimensions and their descriptive metadata."""
+        enforce_analytics_authorization(
+            organization_id=organization_id,
+            required_permission=Permission.COSTS_READ,
+            worker_operation="analytics:dimensions",
+            context=context,
+            secret_service=self.secret_service,
+        )
+
+        categories: dict[str, str] = {
+            "BillingAccountId": "Account",
+            "BillingAccountName": "Account",
+            "SubAccountId": "Account",
+            "SubAccountName": "Account",
+            "BillingCurrency": "Financial",
+            "BillingPeriodStart": "Temporal",
+            "BillingPeriodEnd": "Temporal",
+            "ChargePeriodStart": "Temporal",
+            "ChargePeriodEnd": "Temporal",
+            "ChargeCategory": "Charge",
+            "ChargeClass": "Charge",
+            "ChargeDescription": "Charge",
+            "ChargeFrequency": "Charge",
+            "InvoiceIssuerName": "Provider",
+            "ProviderName": "Provider",
+            "PublisherName": "Provider",
+            "PricingCategory": "Pricing",
+            "PricingUnit": "Pricing",
+            "RegionId": "Infrastructure",
+            "RegionName": "Infrastructure",
+            "ResourceId": "Infrastructure",
+            "ResourceName": "Infrastructure",
+            "ResourceType": "Infrastructure",
+            "ServiceCategory": "Service",
+            "ServiceName": "Service",
+            "SkuId": "Pricing",
+            "UsageUnit": "Pricing",
+            "x_DiscountId": "Extensions",
+            "x_OfferId": "Extensions",
+            "x_BillingUnitId": "Extensions",
+            "x_Project": "Organization",
+            "x_Environment": "Organization",
+            "x_Team": "Organization",
+        }
+
+        dim_list: list[DimensionInfo] = [
+            DimensionInfo(
+                name=d,
+                description=f"FOCUS 1.2 canonical dimension {d}",
+                category=categories.get(d, "General"),
+            )
+            for d in sorted(ALLOWED_DIMENSIONS)
+        ]
+
+        return DimensionsResponse(dimensions=dim_list, count=len(dim_list))
+
+    def get_dataset_readiness(
+        self,
+        organization_id: str,
+        context: TenantContext | InternalWorkerContext | None,
+    ) -> DatasetReadinessResponse:
+        """Inspect lakehouse dataset availability, partition counts, and cache state."""
+        enforce_analytics_authorization(
+            organization_id=organization_id,
+            required_permission=Permission.COSTS_READ,
+            worker_operation="analytics:readiness",
+            context=context,
+            secret_service=self.secret_service,
+        )
+
+        partition_paths = self.engine.resolve_pruned_partitions(
+            organization_id=organization_id,
+            start_date="2020-01-01",
+            end_date="2035-12-31",
+        )
+        cache_state = self.conn_mgr.get_cache_state(organization_id)
+        latest_date: str | None = None
+        if partition_paths:
+            for p in reversed(partition_paths):
+                for part in p.parts:
+                    if part.startswith("month="):
+                        latest_date = part.split("=")[1]
+                        break
+                if latest_date:
+                    break
+
+        return DatasetReadinessResponse(
+            organization_id=organization_id,
+            is_ready=len(partition_paths) > 0,
+            total_partitions=len(partition_paths),
+            active_files=[p.name for p in partition_paths],
+            cache_valid=self.conn_mgr.is_cache_valid(organization_id, partition_paths),
+            latest_partition_date=latest_date,
+            last_cache_refresh=cache_state.registered_at.isoformat() if cache_state else None,
+        )
+
     # --- MS-06: Financial Intelligence, Attribution & Forecasting Methods ---
 
     def create_allocation_rule(
@@ -431,6 +709,9 @@ class AnalyticsService:
         billing_period: str,
         source_cost_override: str | None = None,
         direct_spend_map: dict[str, str] | None = None,
+        cost_basis: str = "EFFECTIVE",
+        currency: str = "USD",
+        dimension: str | None = None,
         context: TenantContext | InternalWorkerContext | None = None,
     ) -> AllocationRunReport:
         """Execute deterministic cost allocation with mathematical conservation guarantee."""
@@ -459,8 +740,9 @@ class AnalyticsService:
             end_date = f"{billing_period}-31"
             try:
                 daily_items = self.get_daily_spend(organization_id, start_date, end_date, context)
+                cost_col = "effective_cost" if cost_basis == "EFFECTIVE" else "billed_cost"
                 source_cost = sum(
-                    (Decimal(d.effective_cost) for d in daily_items), Decimal("0.000000")
+                    (Decimal(getattr(d, cost_col)) for d in daily_items), Decimal("0.000000")
                 )
             except Exception:
                 source_cost = Decimal("0.000000")
@@ -476,6 +758,8 @@ class AnalyticsService:
             method=matching_rule.rule_type,
             targets=matching_rule.targets,
             direct_spend_map=dec_direct_map,
+            currency=currency,
+            cost_basis=cost_basis,
         )
 
         # 5. Verify conservation theorem: sum(allocated) + residual == source_cost
@@ -491,6 +775,9 @@ class AnalyticsService:
             rule_id=rule_id,
             rule_version=matching_rule.version_number,
             billing_period=billing_period,
+            cost_basis=cost_basis,
+            currency=currency,
+            dimension=dimension,
             total_source_cost=f"{source_cost:.6f}",
             total_source_cost_micros=source_micros,
             total_allocated_cost=f"{total_allocated:.6f}",
@@ -500,6 +787,13 @@ class AnalyticsService:
             is_conserved=is_conserved,
             method_applied=matching_rule.rule_type,
             shares=shares,
+            provenance={
+                "cost_basis": cost_basis,
+                "currency": currency,
+                "dimension": dimension,
+                "billing_period": billing_period,
+                "method": matching_rule.rule_type.value,
+            },
         )
 
         if self.db is not None:
@@ -573,13 +867,17 @@ class AnalyticsService:
         organization_id: str,
         start_date: str,
         end_date: str,
+        method: str = "MODIFIED_Z_SCORE",
+        cost_basis: str = "EFFECTIVE",
+        currency: str = "USD",
+        threshold: float | None = None,
         k_factor: float = 0.5,
         h_factor: float = 4.0,
         dimension_name: str = "Overall",
         dimension_value: str = "TotalSpend",
         context: TenantContext | InternalWorkerContext | None = None,
     ) -> list[CostAnomaly]:
-        """Detect cost drift anomalies using two-sided tabular CUSUM."""
+        """Detect cost anomalies using Modified Z-Score or two-sided CUSUM drift detection."""
         enforce_analytics_authorization(
             organization_id=organization_id,
             required_permission=Permission.COSTS_READ,
@@ -589,31 +887,47 @@ class AnalyticsService:
         )
 
         daily_items = self.get_daily_spend(organization_id, start_date, end_date, context)
-        if len(daily_items) < 3:
-            return []
-
+        cost_col = "billed_cost" if cost_basis.upper() == "BILLED" else "effective_cost"
         dates = [d.date for d in daily_items]
-        actuals = [Decimal(d.effective_cost) for d in daily_items]
+        actuals = [Decimal(getattr(d, cost_col)) for d in daily_items]
 
-        # Expected baseline: 7-day centered moving average (or overall average)
-        n = len(actuals)
-        expecteds: list[Decimal] = []
-        for i in range(n):
-            w_start = max(0, i - 3)
-            w_end = min(n, i + 4)
-            w_vals = actuals[w_start:w_end]
-            avg = sum(w_vals) / Decimal(len(w_vals))
-            expecteds.append(avg.quantize(Decimal("0.000001")))
+        if method.upper() == "CUSUM":
+            if len(daily_items) < 3:
+                return []
+            # Expected baseline: 7-day centered moving average (or overall average)
+            n = len(actuals)
+            expecteds: list[Decimal] = []
+            for i in range(n):
+                w_start = max(0, i - 3)
+                w_end = min(n, i + 4)
+                w_vals = actuals[w_start:w_end]
+                avg = sum(w_vals) / Decimal(len(w_vals))
+                expecteds.append(avg.quantize(Decimal("0.000001")))
 
-        detector = CUSUMDetector(k_factor=k_factor, h_factor=h_factor)
-        detected = detector.detect_anomalies(
-            organization_id=organization_id,
-            dates=dates,
-            actuals=actuals,
-            expecteds=expecteds,
-            dimension_name=dimension_name,
-            dimension_value=dimension_value,
-        )
+            cusum_detector = CUSUMDetector(k_factor=k_factor, h_factor=h_factor)
+            detected = cusum_detector.detect_anomalies(
+                organization_id=organization_id,
+                dates=dates,
+                actuals=actuals,
+                expecteds=expecteds,
+                dimension_name=dimension_name,
+                dimension_value=dimension_value,
+                currency=currency,
+                cost_basis=cost_basis,
+            )
+        else:
+            # Default: Boris Iglewicz & David Hoaglin Modified Z-Score
+            z_threshold = threshold if threshold is not None else 3.5
+            z_detector = ModifiedZScoreDetector(threshold=z_threshold, min_history=7)
+            detected = z_detector.detect_anomalies(
+                organization_id=organization_id,
+                dates=dates,
+                actuals=actuals,
+                dimension_name=dimension_name,
+                dimension_value=dimension_value,
+                currency=currency,
+                cost_basis=cost_basis,
+            )
 
         if self.db is not None:
             try:
@@ -730,6 +1044,8 @@ class AnalyticsService:
         end_date: str,
         horizon_days: int = 30,
         cost_basis: str = "EFFECTIVE",
+        currency: str = "USD",
+        phi: float = 0.95,
         context: TenantContext | InternalWorkerContext | None = None,
     ) -> ForecastResult:
         """Execute quantitative cost forecasting with model tournament and prediction intervals."""
@@ -755,6 +1071,8 @@ class AnalyticsService:
             spend_series=spend_series,
             horizon_days=horizon_days,
             cost_basis=cost_basis,
+            currency=currency,
+            phi_fixed=phi,
         )
 
         if self.db is not None:
@@ -789,6 +1107,48 @@ class AnalyticsService:
 
         self._forecasts.setdefault(organization_id, []).append(result)
         return result
+
+    def run_forecast_backtest(
+        self,
+        organization_id: str,
+        start_date: str,
+        end_date: str,
+        min_train: int = 14,
+        horizon: int = 7,
+        step: int = 7,
+        phi: float = 0.95,
+        cost_basis: str = "EFFECTIVE",
+        currency: str = "USD",
+        context: TenantContext | InternalWorkerContext | None = None,
+    ) -> BacktestReport:
+        """Execute chronological rolling-origin backtesting over historical spend series."""
+        enforce_analytics_authorization(
+            organization_id=organization_id,
+            required_permission=Permission.COSTS_READ,
+            worker_operation="forecasts:backtest",
+            context=context,
+            secret_service=self.secret_service,
+        )
+
+        daily_items = self.get_daily_spend(organization_id, start_date, end_date, context)
+        spend_series = [
+            (
+                date.fromisoformat(d.date),
+                Decimal(d.effective_cost if cost_basis == "EFFECTIVE" else d.billed_cost),
+            )
+            for d in daily_items
+        ]
+
+        return rolling_origin_backtest(
+            spend_series=spend_series,
+            organization_id=organization_id,
+            min_train=min_train,
+            horizon=horizon,
+            step=step,
+            phi=phi,
+            cost_basis=cost_basis,
+            currency=currency,
+        )
 
     def get_eom_run_rate(
         self,
@@ -916,7 +1276,7 @@ class AnalyticsService:
         if self.db is not None:
             try:
                 with self.db.connection() as conn:
-                    # Production verified savings
+                    # Production verified savings (USD-denominated only)
                     p_cursor = conn.execute(
                         """
                         SELECT
@@ -926,7 +1286,8 @@ class AnalyticsService:
                         WHERE organization_id = ?
                           AND verification_status = 'VERIFIED'
                           AND all_guardrails_passed = 1
-                          AND is_synthetic = 0;
+                          AND is_synthetic = 0
+                          AND currency = 'USD';
                         """,
                         (organization_id,),
                     )
@@ -935,7 +1296,7 @@ class AnalyticsService:
                         verified_cash_micros = int(p_row["total_cash"])
                         avoidance_micros = int(p_row["total_avoidance"])
 
-                    # Synthetic verified savings (strictly isolated)
+                    # Synthetic verified savings (strictly isolated, USD-denominated)
                     s_cursor = conn.execute(
                         """
                         SELECT
@@ -945,7 +1306,8 @@ class AnalyticsService:
                         WHERE organization_id = ?
                           AND verification_status = 'VERIFIED'
                           AND all_guardrails_passed = 1
-                          AND is_synthetic = 1;
+                          AND is_synthetic = 1
+                          AND currency = 'USD';
                         """,
                         (organization_id,),
                     )

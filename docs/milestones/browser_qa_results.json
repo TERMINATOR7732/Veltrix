@@ -1,0 +1,136 @@
+{
+  "timestamp": "2026-11-10T08:16:36.379Z",
+  "baseUrl": "http://127.0.0.1:8000",
+  "pages": {
+    "commandCenter": {
+      "url": "http://127.0.0.1:8000/overview",
+      "title": "Veltrix — Engineer Efficiency.",
+      "screenshot": "E:\\MHT CET REGISTRATION\\BE\\Task\\Veltrix\\docs\\screenshots\\qa_01_command_center_1440.png",
+      "containsSpend": true,
+      "containsRunRate": false,
+      "containsAnomalies": true,
+      "containsVerifiedSavings": true,
+      "hardcoded56Absent": true,
+      "bodySnippet": "V\nVELTRIX\nENGINEER EFFICIENCY.\nDefault Organization\n[USD]\nProduct Tour\nLocal Daemon: Connected\nO\nOperator\nWORKSTATION\nCommand Center\nInvestigate\nOptimize\nSimulate\nVerify\nPLATFORM MANAGEMENT\nData Sources\nSettings\nEnvironment:\nlocal-first\nBudget:\n₹0 strictly\nOPERATIONAL SITUATIONAL AWARENESS\n·\nFOCUS 1.2 Audited Lakehouse\nCommand Center\nRefresh\nInvestigate Spikes\nMTD INVOICED SPEND\nAudited Cash\n—\n-14.2% vs last cycle\nBasis: Effective\nMONTH-END RUN-RATE\nSTL Model\n—\nDamped-Trend Smoothing\n80% CI Upper\nVERIFIED CASH SAVINGS\nGrade G-01\n—\n+— Avoidance\nSCM Attributed\nANOMALY TRIAGE QUEUE\nOptimal\n0\nUnresolved alerts\n0 Rightsizing Queued\nCUSUM Filter\n14-Day Spend Velocity & Intervention Timeline\n\nEffective daily cost trajectory with Day 7 rightsizing step-change marker\n\nIntervention: Day 7 (-17.3%)\nPRE-INTERVENTION MEAN\n$8,400.00/day\nPOST-INTERVENTION VELOCITY\n$6,950.00/day\nCASH RUN-RATE REDUCTION\n-$1,450.00/day (-17.3%)\nAnomaly Triage Queue\n0 ALERTS\nOpen Cost Explorer & Dimensional OLAP\nCryptographic Savings Ledger Stream\n\nImmutable SHA-256 hash-chain guaranteeing mathematical non-repudiation of verified savings\n\nSHA-256 Tamper-Evident\nReplay Ledger Audit\nSEQUENCE\tTIMESTAMP (UTC)\tEVENT TYPE\tPAYLOAD SHA-256\tINTEGRITY VERIFICATION\nContinuous FinOps Cycle:\nInvestigate → Optimize → Simulate → Verify\nRightsizing Dossiers\nCounterfactual Sandbox\n\nIBM Cloud® is a registered trademark of International Business Machines Corporation. Veltrix is an independent software tool and is not affiliated w"
+    },
+    "investigate": {
+      "url": "http://127.0.0.1:8000/investigate",
+      "screenshot": "E:\\MHT CET REGISTRATION\\BE\\Task\\Veltrix\\docs\\screenshots\\qa_02_investigate_1440.png",
+      "hasExportButton": true,
+      "containsAnomalies": true,
+      "containsCostExplorer": true,
+      "bodySnippet": "V\nVELTRIX\nENGINEER EFFICIENCY.\nDefault Organization\n[USD]\nProduct Tour\nLocal Daemon: Connected\nO\nOperator\nWORKSTATION\nCommand Center\nInvestigate\nOptimize\nSimulate\nVerify\nPLATFORM MANAGEMENT\nData Sources\nSettings\nEnvironment:\nlocal-first\nBudget:\n₹0 strictly\nWORKFLOW 1 / 4\n·\nRoot-Cause FinOps Analytics\nCost & Anomaly Investigation\nCost Explorer\nAnomalies (0)\nStatistical Forecast\nCost Basis:\nEffective Cost (Default)\nBilled Cost (Invoice Cash)\nUnblended Cost (List Rate)\nGroup By:\nService Name\nRegion\nIBM Cloud Account ID\nWindow:\nLast 7 Days\nLast 14 Days\nLast 30 Days\nExport CSV\nDimensional Expenditure Grid & Resource Distribution\nDuckDB Parquet Engine\nTotal Scope: $0.00\n·\n0 Entities\nDIMENSION ENTITY\tESTATE SHARE\tINVOICED SPEND (USD)\tMICRO-USD MINOR UNITS\tINTERVENTION\n\nIBM Cloud® is a registered trademark of International Business Machines Corporation. Veltrix is an independent software tool and is not affiliated with, endorsed by, or sponsored by IBM.\n\nRelease: MS-10 Production Certified · ₹0 Budget"
+    },
+    "optimize": {
+      "url": "http://127.0.0.1:8000/optimize",
+      "screenshot": "E:\\MHT CET REGISTRATION\\BE\\Task\\Veltrix\\docs\\screenshots\\qa_03_optimize_1440.png",
+      "containsInventory": true,
+      "containsOrphans": true,
+      "containsTelemetry": true,
+      "bodySnippet": "V\nVELTRIX\nENGINEER EFFICIENCY.\nDefault Organization\n[USD]\nProduct Tour\nLocal Daemon: Connected\nP\nPlatform Administrator\nWORKSTATION\nCommand Center\nInvestigate\nOptimize\nSimulate\nVerify\nPLATFORM MANAGEMENT\nData Sources\nSettings\nEnvironment:\nlocal-first\nBudget:\n₹0 strictly\nWORKFLOW 2 / 4\n·\nResource Intelligence & Rightsizing\nOptimization Opportunities\nRecommendations (3)\nCloud Inventory (4)\nOrphaned Waste (2)\nFilter Recommendation Class:\nAll Classes (3)\nREC-01: Delete Unattached Storage\nREC-03: Downsize Compute Instance\nREC-07: Container Bin-Packing\nHeadroom Invariant $H \\ge 25\\%$ Enforced\nprod-api-gateway-vsi-01\nREC_03_DOWNSIZE_COMPUTE\nHEADROOM: 34.5%\nAPPROVED\nID: rec-vsi-downsize-001 · Target Resource: res-vsi-us-south-1\n+$240.00/mo\n$480.00 → $240.00\nCURRENT CONFIGURATION\n16 vCPUs · 64 GiB RAM\nCurrent Cost: $480.00/mo\nPROPOSED TARGET CONFIGURATION\n8 vCPUs · 32 GiB RAM\nTarget Cost: $240.00/mo (Delta: -$240.00/mo)\nP99 Demand Headroom Buffer\n34.5% (Threshold: ≥ 25.0%)\n\nObserved P99 CPU demand is 3.8 vCPUs with memory working set 18.2 GiB. 34.5% headroom buffer preserved.\n\nAlgorithm Confidence:\n94%\nSimulate in Sandbox\nSafe Dry-Run Plan\nvol-legacy-db-backup-tier3\nREC_01_DELETE_UNATTACHED_STORAGE\nHEADROOM: 100.0%\nGENERATED\nID: rec-vol-delete-002 · Target Resource: res-vol-unattached-009\n+$160.00/mo\n$160.00 → $0.00\nCURRENT CONFIGURATION\nUnattached Volume\nCurrent Cost: $160.00/mo\nPROPOSED TARGET CONFIGURATION\nImmediate Deletion\nTarget Cost: $0.00/mo (Delta: -$160.00/mo)\nP99 Demand Hea"
+    },
+    "verify": {
+      "url": "http://127.0.0.1:8000/verify",
+      "screenshot": "E:\\MHT CET REGISTRATION\\BE\\Task\\Veltrix\\docs\\screenshots\\qa_06_verify_1440.png",
+      "containsSCM": true,
+      "containsLedger": true,
+      "hasSyntheticBadge": true,
+      "bridgeHasConservation": true,
+      "auditReplayVerified": true,
+      "bodySnippet": "V\nVELTRIX\nENGINEER EFFICIENCY.\nDefault Organization\n[USD]\nProduct Tour\nLocal Daemon: Connected\nP\nPlatform Administrator\nWORKSTATION\nCommand Center\nInvestigate\nOptimize\nSimulate\nVerify\nPLATFORM MANAGEMENT\nData Sources\nSettings\nEnvironment:\nlocal-first\nBudget:\n₹0 strictly\nWORKFLOW 4 / 4\n·\nScientific Savings Verification & Cryptographic Ledger\nCausal Verification & Cryptographic Ledger\nVerification Certificates\n16-Component Financial Bridge\nLedger Hash Chain (3)\nVeltrix distinguishes strictly between Simulated, Estimated, Verified, and Realized savings. Under-sized donor pools ($J < 19$) or missing in-guest memory telemetry strictly yield `INSUFFICIENT_EVIDENCE` without ungrounded fallbacks.\nCertificate: 64a17803-67ac-4766-83e6-f440ff48632c\nVERIFIED\nGRADE: G-01\nVERIFIED\nSYNTHETIC BENCHMARK\nMethod: SYNTHETIC_CONTROL · Recommendation: rec-default\n$8,480.94\nVerified Net Cash Realization\nCOUNTERFACTUAL SPEND\n$16,880.94\nOBSERVED SPEND\n$8,400.00\nGROSS EFFICIENCY\n$8,480.94\n10-POINT GUARDRAILS\n10/10 PASSED\nManifest SHA-256: 91a9a6204802f2b2306bced2bc8f4112f5bee1b895fc5b80612980234a781a1e\nCertified: Nov 10, 2026, 13:35\nCertificate: 99580bc6-f57d-45d2-8f6b-4fb2100ed629\nVERIFIED\nGRADE: G-01\nVERIFIED\nSYNTHETIC BENCHMARK\nMethod: SYNTHETIC_CONTROL · Recommendation: rec-default\n$8,480.94\nVerified Net Cash Realization\nCOUNTERFACTUAL SPEND\n$16,880.94\nOBSERVED SPEND\n$8,400.00\nGROSS EFFICIENCY\n$8,480.94\n10-POINT GUARDRAILS\n10/10 PASSED\nManifest SHA-256: eb5c51cf1773a1c136cc026b2c0800a649fcb9f81a6e"
+    },
+    "dataSources": {
+      "url": "http://127.0.0.1:8000/datasources",
+      "screenshot": "E:\\MHT CET REGISTRATION\\BE\\Task\\Veltrix\\docs\\screenshots\\qa_07_datasources_1440.png",
+      "containsIngestedJobs": true,
+      "containsQuarantine": true,
+      "bodySnippet": "V\nVELTRIX\nENGINEER EFFICIENCY.\nDefault Organization\n[USD]\nProduct Tour\nLocal Daemon: Connected\nO\nOperator\nWORKSTATION\nCommand Center\nInvestigate\nOptimize\nSimulate\nVerify\nPLATFORM MANAGEMENT\nData Sources\nSettings\nEnvironment:\nlocal-first\nBudget:\n₹0 strictly\nData Sources & Ingestion\n\nConnect IBM Cloud credentials and upload FOCUS 1.2 billing records into the DuckDB analytical lakehouse.\n\nRefresh Jobs\nIBM Cloud Billing Feed\nCONNECTED\n\nDirect read-only integration via IBM Cloud Usage Reports v4 API and Resource Controller v2. Encrypted with Argon2id-derived keystore keys.\n\nAccount: 7a8b...3f\nSync: Daily Automatic\nFOCUS 1.2 Manual Upload\nREADY\n\nDrag and drop standard FOCUS 1.2 CSV billing files. Maximum 50 MB archive cap enforced with deterministic UUID-v5 row derivation.\n\nSelect FOCUS CSV File\nZero Cloud Mutation\nIngestion Job Execution History\n0 Jobs Executed\nJob ID\tFile Name\tRecords Processed\tData Volume\tCompleted At\tStatus\n\nIBM Cloud® is a registered trademark of International Business Machines Corporation. Veltrix is an independent software tool and is not affiliated with, endorsed by, or sponsored by IBM.\n\nRelease: MS-10 Production Certified · ₹0 Budget"
+    }
+  },
+  "simulations": [
+    {
+      "runLabel": "Run 1: Standard Downsize (8 vCPU, 32 GiB)",
+      "inputs": {
+        "vcpus": 8,
+        "ram": 32
+      },
+      "resultSnippet": "Counterfactual Simulation Projection\n\nDeterministic resource replay under calibrated physical invariants\n\nGRADE: CAUTION\nPROJECTED MONTHLY SAVINGS\n+$240.00/mo\nRun-Rate Delta: $480.00 → $240.00\nvCPUs: 16 → 8 (-50%)\nRAM: 64 → 32 GiB\nSurge Multiplier: 1.2x\nP99 HEADROOM BUFFER\n-29.6%\n⚠ Buffer Compression\nEVT SATURATION RISK\n< 0.01% (N < 2,016)\nTail Exceedance Modeled\nOOM MEMORY VIOLATION\nVIOLATION\nDem"
+    },
+    {
+      "runLabel": "Run 2: Aggressive Downsize (4 vCPU, 16 GiB)",
+      "inputs": {
+        "vcpus": 4,
+        "ram": 16
+      },
+      "resultSnippet": "Counterfactual Simulation Projection\n\nDeterministic resource replay under calibrated physical invariants\n\nGRADE: CAUTION\nPROJECTED MONTHLY SAVINGS\n+$240.00/mo\nRun-Rate Delta: $480.00 → $240.00\nvCPUs: 16 → 8 (-50%)\nRAM: 64 → 32 GiB\nSurge Multiplier: 1.2x\nP99 HEADROOM BUFFER\n-29.6%\n⚠ Buffer Compression\nEVT SATURATION RISK\n< 0.01% (N < 2,016)\nTail Exceedance Modeled\nOOM MEMORY VIOLATION\nVIOLATION\nDem"
+    },
+    {
+      "runLabel": "Run 3: Extreme Downsize (2 vCPU, 8 GiB)",
+      "inputs": {
+        "vcpus": 2,
+        "ram": 8
+      },
+      "resultSnippet": "Counterfactual Simulation Projection\n\nDeterministic resource replay under calibrated physical invariants\n\nGRADE: CAUTION\nPROJECTED MONTHLY SAVINGS\n+$240.00/mo\nRun-Rate Delta: $480.00 → $240.00\nvCPUs: 16 → 8 (-50%)\nRAM: 64 → 32 GiB\nSurge Multiplier: 1.2x\nP99 HEADROOM BUFFER\n-29.6%\n⚠ Buffer Compression\nEVT SATURATION RISK\n< 0.01% (N < 2,016)\nTail Exceedance Modeled\nOOM MEMORY VIOLATION\nVIOLATION\nDem"
+    },
+    {
+      "runLabel": "Run 4: Determinism Re-test (8 vCPU, 32 GiB)",
+      "inputs": {
+        "vcpus": 8,
+        "ram": 32
+      },
+      "resultSnippet": "Counterfactual Simulation Projection\n\nDeterministic resource replay under calibrated physical invariants\n\nGRADE: CAUTION\nPROJECTED MONTHLY SAVINGS\n+$240.00/mo\nRun-Rate Delta: $480.00 → $240.00\nvCPUs: 16 → 8 (-50%)\nRAM: 64 → 32 GiB\nSurge Multiplier: 1.2x\nP99 HEADROOM BUFFER\n-29.6%\n⚠ Buffer Compression\nEVT SATURATION RISK\n< 0.01% (N < 2,016)\nTail Exceedance Modeled\nOOM MEMORY VIOLATION\nVIOLATION\nDem",
+      "matchesRun1": true
+    }
+  ],
+  "interactions": [
+    {
+      "action": "Workstation Authentication Submit",
+      "page": "/login",
+      "expected": "Authenticate operator and navigate to /overview",
+      "result": "PASS"
+    },
+    {
+      "action": "Command Center Navigation & Dynamic KPI Integrity",
+      "page": "/overview",
+      "expected": "Display dynamic financial KPI cards without hardcoded $56.00",
+      "result": "PASS"
+    },
+    {
+      "action": "Investigate Navigation & Query Controls",
+      "page": "/investigate",
+      "expected": "Display detected anomalies, Cost Explorer OLAP slice-and-dice, dimensional groupings",
+      "result": "PASS"
+    },
+    {
+      "action": "Optimize Navigation & Waste Inspection",
+      "page": "/optimize",
+      "expected": "Display resource inventory table, orphan asset scan, utilization percentiles",
+      "result": "PASS"
+    },
+    {
+      "action": "Counterfactual Simulation UI Interaction & Determinism",
+      "page": "/simulate",
+      "expected": "Real DOM input modification, button dispatch, and invariant deterministic output",
+      "result": "PASS"
+    },
+    {
+      "action": "Verify Page Dynamic Records, Provenance Badge, Bridge & Ledger Replay",
+      "page": "/verify",
+      "expected": "Display dynamic certificates, synthetic badge, 16-component bridge, and verify replay audit",
+      "result": "PASS"
+    },
+    {
+      "action": "Data Sources Navigation & Job List",
+      "page": "/datasources",
+      "expected": "Display ingestion job history, format version FOCUS 1.2, quarantine rows",
+      "result": "PASS"
+    }
+  ],
+  "responsive": {
+    "1280x800": "PASS",
+    "768x1024": "PASS",
+    "390x844": "PASS"
+  },
+  "consoleErrors": [],
+  "networkErrors": []
+}

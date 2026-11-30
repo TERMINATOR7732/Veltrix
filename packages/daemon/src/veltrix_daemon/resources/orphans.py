@@ -148,6 +148,49 @@ class OrphanDetectionEngine:
                 min_hours_confirmed = 336.0  # 14 days
                 min_hours_probable = 72.0
 
+        elif resource.resource_type == ResourceType.STORAGE:
+            # Multi-Cloud Generic Storage
+            if resource.status.lower() in ("available", "unattached") and graph.is_unattached(
+                resource.id
+            ):
+                is_candidate = True
+                category = "UNATTACHED_STORAGE"
+                min_hours_confirmed = 168.0
+                min_hours_probable = 48.0
+
+        elif (
+            resource.resource_type in (ResourceType.IBM_VPC_INSTANCE, ResourceType.COMPUTE)
+            and resource.status.lower() in ("stopped", "inactive", "suspended", "shutoff")
+            and graph.is_unattached(resource.id)
+        ):
+            # Stopped / Inactive Compute with no edges
+            is_candidate = True
+            category = "UNATTACHED_STOPPED_COMPUTE"
+            min_hours_confirmed = 168.0
+            min_hours_probable = 48.0
+
+        # Additional Checks: Missing Parent or Required Ownership
+        if not is_candidate and resource.parent_resource_id:
+            parent_node = graph.get_resource(resource.parent_resource_id)
+            if parent_node is None or parent_node.is_deleted_from_provider:
+                is_candidate = True
+                category = "MISSING_PARENT_REFERENCE"
+                min_hours_confirmed = 48.0
+                min_hours_probable = 24.0
+
+        if not is_candidate and resource.configuration.get("require_ownership", False):
+            has_owner = bool(
+                resource.owner
+                or resource.tags.get("owner")
+                or resource.tags.get("team")
+                or resource.tags.get("project")
+            )
+            if not has_owner:
+                is_candidate = True
+                category = "MISSING_REQUIRED_OWNERSHIP"
+                min_hours_confirmed = 48.0
+                min_hours_probable = 24.0
+
         if not is_candidate:
             return None
 

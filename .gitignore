@@ -70,6 +70,7 @@ daemon.pid
 packages/frontend/node_modules/
 packages/frontend/dist/
 packages/frontend/.turbo/
+packages/daemon/src/veltrix_daemon/frontend_dist/
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*

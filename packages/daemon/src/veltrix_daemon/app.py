@@ -19,6 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from veltrix_daemon.config import Settings, get_settings
 from veltrix_daemon.lifecycle import lifespan
 from veltrix_daemon.logging import configure_logging
+from veltrix_daemon.middleware.csrf import CSRFOriginMiddleware
 from veltrix_daemon.routes.analytics import router as analytics_router
 from veltrix_daemon.routes.auth import router as auth_router
 from veltrix_daemon.routes.health import router as health_router
@@ -71,6 +72,24 @@ def _is_allowed_ingress_client(
     return False
 
 
+def _resolve_frontend_dist(settings: Settings) -> Path | None:
+    """Resolve the built frontend SPA directory across packaged and monorepo layouts."""
+    candidates: list[Path] = []
+    if settings.frontend_dist_dir is not None:
+        candidates.append(Path(settings.frontend_dist_dir))
+    candidates.append(Path(__file__).resolve().parent / "frontend_dist")
+    candidates.append(Path(__file__).resolve().parent.parent.parent.parent / "frontend" / "dist")
+
+    resolved_candidates = [c.resolve() for c in candidates]
+    for candidate in resolved_candidates:
+        if candidate.is_dir() and (candidate / "index.html").is_file():
+            return candidate
+    for candidate in resolved_candidates:
+        if candidate.is_dir():
+            return candidate
+    return None
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Create and configure a Veltrix Daemon FastAPI application instance."""
     if settings is None:
@@ -97,6 +116,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.dependency_overrides[get_settings] = lambda: settings
 
     # Register Middlewares
+    app.add_middleware(CSRFOriginMiddleware, settings=settings)
+
     @app.middleware("http")
     async def request_context_middleware(
         request: Request, call_next: Callable[[Request], Any]
@@ -188,9 +209,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(simulation_router)
     app.include_router(savings_router)
 
-    # Mount Built Frontend SPA Assets (MS-10 Terminal Packaging)
-    frontend_dist = Path(__file__).resolve().parent.parent.parent.parent / "frontend" / "dist"
-    if frontend_dist.is_dir():
+    # Mount Built Frontend SPA Assets (packaged wheel assets or monorepo dev build)
+    frontend_dist = _resolve_frontend_dist(settings)
+    if frontend_dist is not None and frontend_dist.is_dir():
         assets_dir = frontend_dist / "assets"
         if assets_dir.is_dir():
             app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="frontend-assets")
@@ -218,9 +239,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     status_code=status.HTTP_404_NOT_FOUND,
                     content={"detail": getattr(exc, "detail", f"API endpoint '{path}' not found.")},
                 )
-            file_path = frontend_dist / clean_path
-            if clean_path and file_path.is_file():
-                return FileResponse(file_path)
+            if clean_path:
+                file_path = (frontend_dist / clean_path).resolve()
+                if file_path.is_relative_to(frontend_dist) and file_path.is_file():
+                    return FileResponse(file_path)
             index_file = frontend_dist / "index.html"
             if index_file.is_file():
                 return FileResponse(index_file)

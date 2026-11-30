@@ -41,7 +41,7 @@ def test_org_owner_and_admin_permissions() -> None:
     """Verify ORG_OWNER and ORG_ADMIN have all organization permissions, excluding system:admin."""
     for role in [Role.ORG_OWNER, Role.ORG_ADMIN]:
         perms = get_permissions_for_role(role)
-        assert len(perms) == 13
+        assert len(perms) == 14
         assert Permission.SYSTEM_ADMIN not in perms
         assert has_permission(role, Permission.SYSTEM_ADMIN) is False
 
@@ -49,6 +49,7 @@ def test_org_owner_and_admin_permissions() -> None:
         assert has_permission(role, Permission.ORG_ADMIN) is True
         assert has_permission(role, Permission.COSTS_READ) is True
         assert has_permission(role, Permission.SOURCES_MANAGE) is True
+        assert has_permission(role, Permission.RESOURCES_WRITE) is True
 
 
 def test_finops_analyst_permissions() -> None:
@@ -72,6 +73,7 @@ def test_finops_analyst_permissions() -> None:
         Permission.SOURCES_MANAGE,
         Permission.RECS_APPROVE,
         Permission.BUDGETS_MANAGE,
+        Permission.RESOURCES_WRITE,
     ]
     for perm in forbidden:
         assert has_permission(role, perm) is False
@@ -88,6 +90,7 @@ def test_infrastructure_analyst_permissions() -> None:
         Permission.COSTS_READ,
         Permission.ANOMALIES_MANAGE,
         Permission.RESOURCES_READ,
+        Permission.RESOURCES_WRITE,
         Permission.SIMULATIONS_RUN,
         Permission.EVIDENCE_RECORD,
     }
@@ -111,6 +114,7 @@ def test_auditor_permissions() -> None:
     assert get_permissions_for_role(role) == expected_allowed
     assert has_permission(role, Permission.SOURCES_IMPORT) is False
     assert has_permission(role, Permission.RECS_APPROVE) is False
+    assert has_permission(role, Permission.RESOURCES_WRITE) is False
 
 
 def test_read_only_viewer_permissions() -> None:
@@ -124,6 +128,7 @@ def test_read_only_viewer_permissions() -> None:
     assert has_permission(role, Permission.BUDGETS_MANAGE) is False
     assert has_permission(role, Permission.SIMULATIONS_RUN) is False
     assert has_permission(role, Permission.ORG_ADMIN) is False
+    assert has_permission(role, Permission.RESOURCES_WRITE) is False
 
 
 def test_default_deny_on_unmapped_roles() -> None:

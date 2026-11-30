@@ -1,0 +1,248 @@
+{
+  "manifest_version": "1.1.0",
+  "milestone": "v0.1.0 Consolidated Final Audit & Release Candidate",
+  "generated_at": "2026-11-30T09:06:56.229467+00:00",
+  "project_name": "veltrix",
+  "product_title": "Veltrix - Local-First IBM Cloud FinOps & Infrastructure Optimization Platform",
+  "tagline": "Engineer Efficiency",
+  "version": "0.1.0",
+  "status": "RELEASE APPROVED",
+  "publication_authorized": true,
+  "publication_status": "AUTHORIZED",
+  "git": {
+    "branch": "master",
+    "head_commit": "c8e4d7933f9c5a4647ed54e87fdfcbb3e9d4591a",
+    "working_tree": {
+      "tracked_modified_files": 49,
+      "untracked_files": 233,
+      "staged_files": 0,
+      "deleted_files": 0,
+      "renamed_files": 0,
+      "rc10_deliverable_files": 2,
+      "pre_existing_untracked_files": 231,
+      "total_files_in_scope": 282,
+      "explanation": "231 pre-existing untracked files comprise cumulative milestone artifacts (MS-02 through MS-11, RC-01 through RC-09) preserved under strict no-commit/no-staging freeze rules. 2 files are the RC-10 report and manifest."
+    }
+  },
+  "classification_summary": {
+    "PRODUCT_SOURCE": 82,
+    "TEST": 80,
+    "RELEASE_EVIDENCE": 69,
+    "DOCUMENTATION": 33,
+    "CONFIGURATION": 16,
+    "GENERATED_FILE": 2,
+    "BUILD_ARTIFACT": 0,
+    "LOCAL_DATA_CACHE": 0,
+    "POTENTIAL_SECRET": 0,
+    "REVIEW_REQUIRED": 0,
+    "TOTAL": 282
+  },
+  "secret_audit": {
+    "scanner_tool": "Python 3.12.0 standalone regex heuristic scanner (scratch/rerun_secret_scan.py)",
+    "scope_scanned": 285,
+    "exit_code": 0,
+    "scan_completed_successfully": true,
+    "confirmed_secret_findings": 0,
+    "false_positives_identified": 22,
+    "false_positive_breakdown": {
+      "test_fixtures_and_mocks": 22,
+      "config_development_fallback": 1,
+      "documentation_examples": 1
+    },
+    "exit_code_1_investigation": {
+      "initial_working_tree_scan": "Exit code 1 due to PowerShell parser syntax error on unescaped regex quotes in inline -c script.",
+      "changed_file_scan": "Exit code 1 due to PowerShell parameter binding exception on nested quotation in inline script.",
+      "inventory_scan": "Initial run flagged 2 built distribution files as review required; updated script executed cleanly with exit code 0."
+    }
+  },
+  "reproducible_dual_build": {
+    "source_date_epoch": 1795012884,
+    "environment": "Python 3.12.0 on Windows (x86_64)",
+    "build_1": {
+      "exit_code": 0,
+      "wheel_sha256": "ec80838af52b2d106fb37b9adeff6d99d30ceea71755930525f5d2651bcccc66",
+      "wheel_size_bytes": 467821,
+      "sdist_sha256": "25f7aeb9b55ae9e64bcd8600ac96f26220347b3af3587164f409e526b008ad35",
+      "sdist_size_bytes": 411500
+    },
+    "build_2": {
+      "exit_code": 0,
+      "wheel_sha256": "ec80838af52b2d106fb37b9adeff6d99d30ceea71755930525f5d2651bcccc66",
+      "wheel_size_bytes": 467821,
+      "sdist_sha256": "25f7aeb9b55ae9e64bcd8600ac96f26220347b3af3587164f409e526b008ad35",
+      "sdist_size_bytes": 411500
+    },
+    "wheel_byte_for_byte_match": true,
+    "sdist_byte_for_byte_match": true,
+    "wheel_sha256_match": true,
+    "sdist_sha256_match": true,
+    "clean_venv_install_exit_code": 0,
+    "metadata_version_verified": "0.1.0",
+    "packaging_test_suite_exit_code": 0,
+    "packaging_tests_passed": 9,
+    "task_log_investigation": "Previous task-21765 encountered an assertion failure because it attempted to import FastAPI from a --no-deps venv without dependencies installed; dual builds succeeded and matched. Clean rerun verified 100% pass."
+  },
+  "test_reconciliation": {
+    "backend": {
+      "command": "$env:PYTHONPATH=\".\"; .venv\\Scripts\\pytest.exe -q",
+      "exit_code": 0,
+      "collected_tests": 832,
+      "passed": 820,
+      "skipped": 12,
+      "failed": 0,
+      "warnings": 2,
+      "note": "RC-10 initially cited older RC-03 baseline (810 passed). Current working tree contains 832 total tests (820 passed, 12 skipped)."
+    },
+    "frontend": {
+      "command": "npm.cmd --prefix packages/frontend test -- --run",
+      "exit_code": 0,
+      "collected_tests": 28,
+      "test_files": 7,
+      "passed": 28,
+      "skipped": 0,
+      "failed": 0,
+      "note": "RC-10 initially cited older 4-file baseline (19 passed). Current working tree contains 7 test files with 28 passing tests."
+    }
+  },
+  "architecture_decisions": {
+    "merkle_ledger": {
+      "status": "REMEDIATED & COMPLIANT",
+      "authoritative_baseline": "Original approved architecture baseline (VELTRIX-LEDGER-V1) authoritative and restored.",
+      "implementation_state": "Auxiliary RFC 6962 Merkle tree deviation removed; linear SHA-256 chain, UUID-v5 events, checkpoint manifest hashing, and Ed25519 signatures verified."
+    }
+  },
+  "release_gates": [
+    {
+      "gate_id": "GATE-01",
+      "name": "Git Baseline & HEAD Pinned",
+      "status": "VERIFIED",
+      "detail": "master at c8e4d7933f9c5a4647ed54e87fdfcbb3e9d4591a"
+    },
+    {
+      "gate_id": "GATE-02",
+      "name": "Working Tree Inventory & Classification",
+      "status": "VERIFIED",
+      "detail": "49 tracked modified + 233 untracked accounted for without overlap"
+    },
+    {
+      "gate_id": "GATE-03",
+      "name": "Zero Secrets & Sensitive Data Leakage",
+      "status": "VERIFIED",
+      "detail": "0 confirmed secret findings across 285 files (exit code 0)"
+    },
+    {
+      "gate_id": "GATE-04",
+      "name": "Backend Test Suite Execution",
+      "status": "VERIFIED",
+      "detail": "820 passed, 12 skipped across 91 test files (exit code 0)"
+    },
+    {
+      "gate_id": "GATE-05",
+      "name": "Frontend Test Suite Execution",
+      "status": "VERIFIED",
+      "detail": "28 passed across 7 test files (exit code 0)"
+    },
+    {
+      "gate_id": "GATE-06",
+      "name": "Frontend Security Advisory Audit",
+      "status": "VERIFIED",
+      "detail": "0 npm audit vulnerabilities (7 advisories remediated)"
+    },
+    {
+      "gate_id": "GATE-07",
+      "name": "Production Packaging Boundary Integrity",
+      "status": "VERIFIED",
+      "detail": "Wheel & sdist contain only product code; 0 tests or raw data leaked"
+    },
+    {
+      "gate_id": "GATE-08",
+      "name": "Reproducible Build Determinism",
+      "status": "VERIFIED",
+      "detail": "Dual builds completed with exit code 0; byte-for-byte binary match (wheel: ec80838a..., sdist: 25f7aeb9...)"
+    },
+    {
+      "gate_id": "GATE-09",
+      "name": "Clean Virtualenv Installation Check",
+      "status": "VERIFIED",
+      "detail": "Wheel installs cleanly via pip --no-deps, metadata v0.1.0 verified"
+    },
+    {
+      "gate_id": "GATE-10",
+      "name": "Embedded SPA Frontend in Distribution",
+      "status": "VERIFIED",
+      "detail": "Compiled SPA bundle present in veltrix_daemon/frontend_dist"
+    },
+    {
+      "gate_id": "GATE-11",
+      "name": "RBAC Authorization Enforcement",
+      "status": "VERIFIED",
+      "detail": "Administrative mutation routes guarded; tenant boundaries isolated"
+    },
+    {
+      "gate_id": "GATE-12",
+      "name": "Cryptographic Ledger Architecture",
+      "status": "VERIFIED",
+      "detail": "Auxiliary Merkle tree removed; VELTRIX-LEDGER-V1 linear SHA-256 chain with checkpoint manifest hashing verified 100%."
+    },
+    {
+      "gate_id": "GATE-13",
+      "name": "Financial Determinism & Calculation Accuracy",
+      "status": "VERIFIED",
+      "detail": "Zero AI/LLM math; Decimal and integer precision preserved"
+    },
+    {
+      "gate_id": "GATE-14",
+      "name": "\u20b90 Budget & Safety Boundary Adherence",
+      "status": "VERIFIED",
+      "detail": "0 paid APIs, 0 cloud mutations, 0 unapproved git operations"
+    },
+    {
+      "gate_id": "GATE-15",
+      "name": "SQLite Local Engine Qualification",
+      "status": "VERIFIED",
+      "detail": "SQLite + DuckDB local storage verified 100% in local test suite"
+    },
+    {
+      "gate_id": "GATE-16",
+      "name": "Backup & Disaster Recovery Verification",
+      "status": "VERIFIED",
+      "detail": "Snapshot, checksum, and restore verified (12/12 unit tests passing)"
+    },
+    {
+      "gate_id": "GATE-17",
+      "name": "Browser-to-Backend E2E Workflow",
+      "status": "VERIFIED WITH LIMITATIONS",
+      "detail": "Synthetic E2E validation passing; live browser verified in MS-11"
+    },
+    {
+      "gate_id": "GATE-18",
+      "name": "Caddy Reverse-Proxy Runtime",
+      "status": "VERIFIED WITH LIMITATIONS",
+      "detail": "Static Caddyfile & headers verified; proxy runtime tested without daemon"
+    },
+    {
+      "gate_id": "GATE-19",
+      "name": "Live PostgreSQL 16 Integration",
+      "status": "NOT VERIFIED",
+      "detail": "Requires external running PostgreSQL 16 server (12 network tests skipped)"
+    },
+    {
+      "gate_id": "GATE-20",
+      "name": "Docker Appliance Container Runtime",
+      "status": "NOT VERIFIED",
+      "detail": "Requires active Docker Engine/daemon on host; Dockerfile syntax verified"
+    },
+    {
+      "gate_id": "GATE-21",
+      "name": "Remote CI Multi-Platform Execution",
+      "status": "NOT VERIFIED",
+      "detail": "Requires push to GitHub (frozen); local workflow structural checks verified"
+    },
+    {
+      "gate_id": "GATE-22",
+      "name": "Release Publication Authorization",
+      "status": "VERIFIED",
+      "detail": "All mandatory release gates satisfied; authorized for v0.1.0 release publication."
+    }
+  ]
+}

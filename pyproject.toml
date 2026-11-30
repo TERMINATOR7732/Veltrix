@@ -27,27 +27,44 @@ dependencies = [
     "pydantic>=2.9.0,<3.0.0",
     "pydantic-settings>=2.4.0,<3.0.0",
     "httpx>=0.27.0,<1.0.0",
-    "argon2-cffi>=23.1.0",
-    "cryptography>=42.0.0",
-    "pyarrow>=16.0.0",
+    "argon2-cffi>=23.1.0,<26.0.0",
+    "cryptography>=42.0.0,<51.0.0",
+    "pyarrow>=16.0.0,<27.0.0",
     "duckdb>=1.0.0,<2.0.0",
-    "python-multipart>=0.0.9",
-    "psycopg[binary,pool]>=3.2.0,<4.0.0",
+    "python-multipart>=0.0.9,<1.0.0",
 ]
 
+[project.scripts]
+veltrix = "veltrix_daemon.cli.main:main"
+
 [project.optional-dependencies]
+postgres = [
+    "psycopg[binary,pool]>=3.2.0,<4.0.0",
+]
 dev = [
+    "psycopg[binary,pool]>=3.2.0,<4.0.0",
     "pytest>=9.0.3,<10.0.0",
     "pytest-asyncio>=1.3.0,<2.0.0",
-    "ruff>=0.4.0",
-    "mypy>=1.10.0",
-    "pip-audit>=2.7.0",
-    "pip-licenses>=4.4.0",
-    "pip-tools>=7.4.0",
+    "ruff>=0.4.0,<1.0.0",
+    "mypy>=1.10.0,<3.0.0",
+    "pip-audit>=2.7.0,<3.0.0",
+    "pip-licenses>=4.4.0,<6.0.0",
+    "pip-tools>=7.4.0,<8.0.0",
 ]
+
+[tool.setuptools]
+include-package-data = true
 
 [tool.setuptools.packages.find]
 where = ["packages/daemon/src"]
+
+[tool.setuptools.package-data]
+veltrix_daemon = [
+    "storage/migrations/*.sql",
+    "storage/migrations/postgres/*.sql",
+    "frontend_dist/*",
+    "frontend_dist/**/*",
+]
 
 [tool.ruff]
 line-length = 100
@@ -69,6 +86,9 @@ select = [
     "RUF", # ruff-specific rules
 ]
 ignore = []
+
+[tool.ruff.lint.per-file-ignores]
+"scripts/generate_synthetic_datasets.py" = ["E501", "RUF001", "W291"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["veltrix_daemon"]

@@ -93,6 +93,7 @@ class BillingImport(BaseModel):
     source_type: SourceType
     file_name: str
     file_sha256: str
+    raw_object_key: str | None = None
     raw_byte_size: int = 0
     row_count: int = 0
     error_count: int = 0
@@ -168,6 +169,7 @@ class BillingImportResponse(BaseModel):
     source_type: SourceType
     file_name: str
     file_sha256: str
+    raw_object_key: str | None = None
     raw_byte_size: int
     row_count: int
     error_count: int
@@ -177,6 +179,34 @@ class BillingImportResponse(BaseModel):
     error_message: str | None
     created_at: str
     updated_at: str
+
+
+class RawArtifactResponse(BaseModel):
+    """Public projection of an immutable raw vault artifact and provenance."""
+
+    import_id: str
+    organization_id: str
+    file_name: str
+    file_sha256: str
+    raw_object_key: str
+    raw_byte_size: int
+    status: ImportStatus
+    created_at: str
+
+
+class DatasetSummary(BaseModel):
+    """Public projection of a published Lakehouse dataset partition."""
+
+    id: str
+    organization_id: str
+    import_id: str
+    version: int = 1
+    partition_date: str
+    file_path: str
+    checksum_sha256: str
+    row_count: int
+    status: str = "ACTIVE"
+    created_at: str
 
 
 class ManifestFileEntry(BaseModel):
@@ -206,6 +236,7 @@ class ManifestEvidence(BaseModel):
     currency: str
     created_at: str
     format_version: str = "FOCUS-1.2"
+    raw_object_key: str | None = None
     files: list[ManifestFileEntry] = Field(default_factory=list)
 
 

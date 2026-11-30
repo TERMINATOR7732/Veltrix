@@ -1,17 +1,18 @@
 name: Veltrix Live PostgreSQL Verification
 
-# Isolated verification workflow for Milestone A3.
+# Isolated verification workflow for PostgreSQL 16 integration.
 # Provisions an ephemeral PostgreSQL 16 service container, enforces fail-closed
-# disposability guards, applies migrations V001..V005, provisions least-privilege
-# runtime roles, and executes the complete live PostgreSQL verification suite.
+# disposability guards, applies migrations V001..V005, verifies idempotency,
+# provisions least-privilege runtime roles, and executes PostgreSQL test suites
+# with strict zero-skip enforcement.
 
 on:
   workflow_dispatch:
     inputs:
       reason:
-        description: "Reason for manual live PostgreSQL verification run"
+        description: "Reason for manual live PostgreSQL 16 verification run"
         required: false
-        default: "Milestone A3 live PostgreSQL verification"
+        default: "RC-03 live PostgreSQL 16 verification"
         type: string
   push:
     branches:
@@ -21,14 +22,14 @@ permissions:
   contents: read
 
 concurrency:
-  group: 'veltrix-live-postgres-${{ github.ref }}'
+  group: "veltrix-live-postgres-${{ github.ref }}"
   cancel-in-progress: true
 
 jobs:
   verify-live-postgres:
     name: Live PostgreSQL 16 Integration Verification
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
 
     services:
       postgres:
@@ -47,25 +48,28 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
           cache: "pip"
+          cache-dependency-path: requirements.lock
 
-      - name: Install dependencies from locked requirements
+      - name: Install dependencies from hash-pinned lockfile
         run: |
           python -m pip install --upgrade pip
           pip install --require-hashes -r requirements.lock
           pip install --no-deps -e .
 
-      - name: Enable TLS on PostgreSQL Service Container
+      - name: Enable TLS on PostgreSQL 16 Service Container and Verify Health
         run: |
           CONTAINER_ID=$(docker ps --filter "ancestor=postgres:16-alpine" -q | head -n 1)
           if [ -z "$CONTAINER_ID" ]; then
-            echo "ERROR: PostgreSQL service container not found!"
+            echo "ERROR: PostgreSQL 16 service container not found!"
             exit 1
           fi
           docker exec "$CONTAINER_ID" sh -c "
@@ -86,45 +90,45 @@ jobs:
       - name: Generate Ephemeral Passwords & Provenance Token
         run: |
           PROVENANCE_TOKEN="veltrix_ci_run_${{ github.run_id }}_${{ github.run_attempt }}"
-          echo "VELTRIX_CI_PROVENANCE_TOKEN=$PROVENANCE_TOKEN" >> $GITHUB_ENV
+          echo "VELTRIX_CI_PROVENANCE_TOKEN=$PROVENANCE_TOKEN" >> "$GITHUB_ENV"
 
-          # Generate strong ephemeral passwords
           ADMIN_PW="Adm_$(openssl rand -hex 12)_Aa1!"
           APP_PW="App_$(openssl rand -hex 12)_Aa1!"
           AUTH_PW="Auth_$(openssl rand -hex 12)_Aa1!"
 
-          # Mask all passwords in GitHub Actions logs
           echo "::add-mask::$ADMIN_PW"
           echo "::add-mask::$APP_PW"
           echo "::add-mask::$AUTH_PW"
 
-          # Update postgres user password in service container using direct stdin execution (FIND-A3-REV-03)
           CONTAINER_ID=$(docker ps --filter "ancestor=postgres:16-alpine" -q | head -n 1)
           echo "ALTER USER postgres WITH PASSWORD '$ADMIN_PW';" | \
             docker exec -i -u postgres "$CONTAINER_ID" psql -U postgres -d veltrix_a3_test -v ON_ERROR_STOP=1
 
-          echo "VELTRIX_TEST_POSTGRES_URL=postgresql://postgres:${ADMIN_PW}@localhost:5432/veltrix_a3_test?sslmode=require" >> $GITHUB_ENV
-          echo "VELTRIX_APP_PASSWORD=$APP_PW" >> $GITHUB_ENV
-          echo "VELTRIX_AUTH_PASSWORD=$AUTH_PW" >> $GITHUB_ENV
-          echo "VELTRIX_DATABASE_URL=postgresql://veltrix_app:${APP_PW}@localhost:5432/veltrix_a3_test?sslmode=require" >> $GITHUB_ENV
-          echo "VELTRIX_AUTH_DATABASE_URL=postgresql://veltrix_auth:${AUTH_PW}@localhost:5432/veltrix_a3_test?sslmode=require" >> $GITHUB_ENV
+          echo "VELTRIX_TEST_POSTGRES_URL=postgresql://postgres:${ADMIN_PW}@localhost:5432/veltrix_a3_test?sslmode=require" >> "$GITHUB_ENV"
+          echo "VELTRIX_APP_PASSWORD=$APP_PW" >> "$GITHUB_ENV"
+          echo "VELTRIX_AUTH_PASSWORD=$AUTH_PW" >> "$GITHUB_ENV"
+          echo "VELTRIX_DATABASE_URL=postgresql://veltrix_app:${APP_PW}@localhost:5432/veltrix_a3_test?sslmode=require" >> "$GITHUB_ENV"
+          echo "VELTRIX_AUTH_DATABASE_URL=postgresql://veltrix_auth:${AUTH_PW}@localhost:5432/veltrix_a3_test?sslmode=require" >> "$GITHUB_ENV"
 
       - name: Enforce Disposable Database Fail-Closed Safety Guards
         run: |
           python scripts/verify_disposable_postgres.py --enforce-all
 
-      - name: Apply V001..V005 Migrations as Owner
+      - name: Apply V001..V005 Migrations and Verify Idempotency as Owner
         run: |
           python - << 'EOF'
           import os
           from veltrix_daemon.storage.db import PostgresConnectionManager
           from veltrix_daemon.storage.postgres_migration import run_postgres_migrations, POSTGRES_MIGRATIONS_DIR
-          url = os.environ['VELTRIX_TEST_POSTGRES_URL']
+          url = os.environ["VELTRIX_TEST_POSTGRES_URL"]
           mgr = PostgresConnectionManager(url, expected_role=None)
           mgr.initialize()
           try:
               applied = run_postgres_migrations(mgr, POSTGRES_MIGRATIONS_DIR)
               print(f"Applied {len(applied)} migrations: {[r.version for r in applied]}")
+              assert [r.version for r in applied] == [1, 2, 3, 4, 5], f"Unexpected initial migration order: {applied}"
+              reapplied = run_postgres_migrations(mgr, POSTGRES_MIGRATIONS_DIR)
+              assert reapplied == [], f"PostgreSQL migrations must be idempotent, got re-applied: {reapplied}"
           finally:
               mgr.close()
           EOF
@@ -135,16 +139,14 @@ jobs:
           import os
           from veltrix_daemon.storage.db import PostgresConnectionManager, APP_RUNTIME_ROLE, AUTH_RUNTIME_ROLE
           from veltrix_daemon.storage.postgres_migration import provision_app_role_login
-          url = os.environ['VELTRIX_TEST_POSTGRES_URL']
-          app_pw = os.environ['VELTRIX_APP_PASSWORD']
-          auth_pw = os.environ['VELTRIX_AUTH_PASSWORD']
+          url = os.environ["VELTRIX_TEST_POSTGRES_URL"]
+          app_pw = os.environ["VELTRIX_APP_PASSWORD"]
+          auth_pw = os.environ["VELTRIX_AUTH_PASSWORD"]
           mgr = PostgresConnectionManager(url, expected_role=None)
           mgr.initialize()
           try:
               provision_app_role_login(mgr, app_pw, role_name=APP_RUNTIME_ROLE)
-              print("Provisioned veltrix_app with SCRAM-SHA-256 verifier.")
               provision_app_role_login(mgr, auth_pw, role_name=AUTH_RUNTIME_ROLE)
-              print("Provisioned veltrix_auth with SCRAM-SHA-256 verifier.")
           finally:
               mgr.close()
           EOF
@@ -153,25 +155,40 @@ jobs:
         run: |
           python - << 'EOF'
           import os
-          assert os.environ.get('VELTRIX_TEST_POSTGRES_URL'), 'VELTRIX_TEST_POSTGRES_URL is missing'
-          assert os.environ.get('VELTRIX_DATABASE_URL'), 'VELTRIX_DATABASE_URL is missing'
-          assert os.environ.get('VELTRIX_AUTH_DATABASE_URL'), 'VELTRIX_AUTH_DATABASE_URL is missing'
-          print("Preflight active: live test environment fully configured.")
+          assert os.environ.get("VELTRIX_TEST_POSTGRES_URL"), "VELTRIX_TEST_POSTGRES_URL is missing"
+          assert os.environ.get("VELTRIX_DATABASE_URL"), "VELTRIX_DATABASE_URL is missing"
+          assert os.environ.get("VELTRIX_AUTH_DATABASE_URL"), "VELTRIX_AUTH_DATABASE_URL is missing"
+          print("Preflight active: live PostgreSQL 16 test environment fully configured.")
           EOF
 
-      - name: Execute Live PostgreSQL Connection & Pool Tests
+      - name: Execute Live PostgreSQL Connection, A3 Security & Migration Suites (Zero-Skip Enforced)
         run: |
-          pytest -v tests/integration/test_postgres_connection_integration.py
+          mkdir -p "${RUNNER_TEMP}/pg-reports"
+          pytest -o pythonpath=. -ra --junitxml="${RUNNER_TEMP}/pg-reports/pg-connection.xml" tests/integration/test_postgres_connection_integration.py
+          pytest -o pythonpath=. -ra --junitxml="${RUNNER_TEMP}/pg-reports/pg-live-a3.xml" tests/integration/test_live_a3_verification.py
+          pytest -o pythonpath=. -ra --junitxml="${RUNNER_TEMP}/pg-reports/pg-migrations.xml" tests/integration/test_postgres_migrations_integration.py
+          python - << 'EOF'
+          import os, xml.etree.ElementTree as ET
+          from pathlib import Path
+          rep_dir = Path(os.environ["RUNNER_TEMP"]) / "pg-reports"
+          total_tests = 0
+          for xml_file in sorted(rep_dir.glob("*.xml")):
+              root = ET.parse(xml_file).getroot()
+              suite = root.find("testsuite") if root.tag == "testsuites" else root
+              assert suite is not None
+              tests = int(suite.attrib.get("tests", 0))
+              skipped = int(suite.attrib.get("skipped", 0))
+              failures = int(suite.attrib.get("failures", 0))
+              errors = int(suite.attrib.get("errors", 0))
+              print(f"{xml_file.name}: tests={tests}, skipped={skipped}, failures={failures}, errors={errors}")
+              assert tests > 0, f"No tests executed in {xml_file.name}"
+              assert skipped == 0, f"Silent skips forbidden in PostgreSQL workflow ({xml_file.name}: skipped={skipped})"
+              assert failures == 0 and errors == 0, f"PostgreSQL suite failure in {xml_file.name}"
+              total_tests += tests
+          print(f"Verified {total_tests} PostgreSQL tests executed with 0 skips and 0 failures.")
+          EOF
 
-      - name: Execute Live PostgreSQL A3 Security Boundary Verification Suite
-        run: |
-          pytest -v tests/integration/test_live_a3_verification.py
-
-      - name: Execute Live PostgreSQL Migration & RLS Isolation Tests
-        run: |
-          pytest -v tests/integration/test_postgres_migrations_integration.py
-
-      - name: Verify Post-Migration Database & Role Health (FIND-A3-REV-01)
+      - name: Verify Post-Migration Database & Role Health
         run: |
           python - << 'EOF'
           import os
@@ -182,11 +199,10 @@ jobs:
               AUTH_RUNTIME_ROLE,
           )
           from veltrix_daemon.storage.postgres_migration import inspect_migration_status, POSTGRES_MIGRATIONS_DIR
-          owner_url = os.environ['VELTRIX_TEST_POSTGRES_URL']
-          app_url = os.environ['VELTRIX_DATABASE_URL']
-          auth_url = os.environ['VELTRIX_AUTH_DATABASE_URL']
-          
-          # 1. Verify schema is clean at version 5
+          owner_url = os.environ["VELTRIX_TEST_POSTGRES_URL"]
+          app_url = os.environ["VELTRIX_DATABASE_URL"]
+          auth_url = os.environ["VELTRIX_AUTH_DATABASE_URL"]
+
           owner_mgr = PostgresConnectionManager(owner_url, expected_role=None)
           owner_mgr.initialize()
           try:
@@ -195,28 +211,34 @@ jobs:
               assert [r.version for r in status.applied] == [1, 2, 3, 4, 5], f"Expected versions 1..5: {status.applied}"
           finally:
               owner_mgr.close()
-          
-          # 2. Verify veltrix_app can authenticate and query
+
           app_mgr = PostgresConnectionManager(app_url)
           app_mgr.initialize()
           try:
               with app_mgr.transaction() as tx:
-                  assert tx.fetchone('SELECT current_user;')[0] == APP_RUNTIME_ROLE
+                  assert tx.fetchone("SELECT current_user;")[0] == APP_RUNTIME_ROLE
           finally:
               app_mgr.close()
-          
-          # 3. Verify veltrix_auth can authenticate and query
+
           auth_mgr = PostgresAuthConnectionManager(auth_url)
           auth_mgr.initialize()
           try:
               with auth_mgr.transaction() as tx:
-                  assert tx.fetchone('SELECT current_user;')[0] == AUTH_RUNTIME_ROLE
+                  assert tx.fetchone("SELECT current_user;")[0] == AUTH_RUNTIME_ROLE
           finally:
               auth_mgr.close()
-          
-          print("Post-migration health check PASSED: database schema is at V005 and all runtime roles are valid.")
+          print("Post-migration health check PASSED: V005 active and runtime roles verified.")
           EOF
 
-      - name: Execute SQLite Regression Tests (Parity Check)
+      - name: Execute SQLite Parity Regression Tests
         run: |
-          pytest -v tests/unit/test_a3_security_remediation.py tests/unit/test_security_services.py tests/unit/test_storage_foundation.py
+          pytest -o pythonpath=. -ra --junitxml="${RUNNER_TEMP}/pg-reports/sqlite-parity.xml" tests/unit/test_a3_security_remediation.py tests/unit/test_security_services.py tests/unit/test_storage_foundation.py
+
+      - name: Upload sanitized PostgreSQL 16 JUnit reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: "veltrix-postgres16-evidence"
+          path: "${{ runner.temp }}/pg-reports/*.xml"
+          retention-days: 7
+          if-no-files-found: warn

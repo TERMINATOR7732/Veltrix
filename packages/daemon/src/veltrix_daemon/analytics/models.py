@@ -1,7 +1,7 @@
 """Data models for DuckDB Analytics Engine & Cost Explorer.
 
 Defines request/response schemas, filter models, and aggregation types
-conforming to VELTRIX-ENG-02-EXPLORER and VELTRIX_API_CONTRACTS.
+conforming to VELTRIX-ENG-02-EXPLORER, VELTRIX_API_CONTRACTS, and Milestone MS-05.
 """
 
 from decimal import Decimal
@@ -82,6 +82,10 @@ class CostExplorerQueryResponse(BaseModel):
     total: dict[str, str] = Field(
         description="Top-line totals of requested metrics as exact decimal strings"
     )
+    totals_by_currency: dict[str, dict[str, str]] | None = Field(
+        default=None,
+        description="Currency-separated totals when multi-currency datasets are scanned",
+    )
     data: list[dict[str, Any]] = Field(default_factory=list)
     reconciliation_conserved: bool = True
 
@@ -103,6 +107,69 @@ class ServiceSpendItem(BaseModel):
     effective_cost: str
     billed_cost: str
     percentage: str | None = None
+
+
+class ChargeCategorySpendItem(BaseModel):
+    """Spend breakdown by charge category and billing period."""
+
+    charge_category: str
+    charge_description: str
+    billing_currency: str
+    billing_period: str
+    effective_cost: str
+    billed_cost: str
+    record_count: int
+
+
+class PeriodComparisonItem(BaseModel):
+    """Dimension-level delta comparison across two billing periods."""
+
+    dimension_value: str
+    base_effective_cost: str
+    comparison_effective_cost: str
+    cost_delta: str
+    percentage_change: str | None = None
+
+
+class PeriodComparisonResponse(BaseModel):
+    """Comparison report across two billing periods."""
+
+    base_period: str
+    comparison_period: str
+    currency: str = "USD"
+    base_total_effective: str
+    comparison_total_effective: str
+    net_delta: str
+    percentage_change: str | None = None
+    breakdown_dimension: str
+    items: list[PeriodComparisonItem] = Field(default_factory=list)
+
+
+class DimensionInfo(BaseModel):
+    """Metadata describing a queryable analytical dimension."""
+
+    name: str
+    description: str
+    category: str
+
+
+class DimensionsResponse(BaseModel):
+    """Catalog of available analytical query dimensions."""
+
+    dimensions: list[DimensionInfo]
+    count: int
+
+
+class DatasetReadinessResponse(BaseModel):
+    """Freshness and readiness status of an organization's analytical lakehouse."""
+
+    organization_id: str
+    is_ready: bool
+    total_partitions: int
+    active_files: list[str] = Field(default_factory=list)
+    cache_valid: bool
+    latest_partition_date: str | None = None
+    last_cache_refresh: str | None = None
 
 
 class SpendSummaryResponse(BaseModel):

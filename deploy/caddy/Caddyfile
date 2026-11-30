@@ -15,11 +15,16 @@
     }
 
     # Security Response Headers
+    # Deployment topology: Caddy terminates TLS and reverse-proxies to FastAPI (veltrix-app:8000).
+    # FastAPI serves both the API (/api/v1/*) and the React SPA static assets (/assets/*, /).
+    # All traffic arrives on a single origin, so 'self' covers scripts, styles, images, and
+    # API XHR/fetch calls. 'unsafe-inline' is required for Vite-bundled inline CSS.
+    # frame-ancestors 'none' blocks all framing (defence against clickjacking).
     header {
         X-Content-Type-Options "nosniff"
         X-Frame-Options "DENY"
         Referrer-Policy "no-referrer"
-        Content-Security-Policy "default-src 'none'; frame-ancestors 'none';"
+        Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none';"
         Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
         -Server
     }

@@ -20,13 +20,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 
 from veltrix_daemon.storage.barrier import get_coordinator_barrier
-from veltrix_daemon.storage.db import DatabaseManager
 
 if TYPE_CHECKING:
     from veltrix_daemon.storage.barrier import CoordinatorBarrier
@@ -150,7 +149,7 @@ class ParquetLakehouseWriter:
     def __init__(
         self,
         data_root: Path | str,
-        db: DatabaseManager | None = None,
+        db: Any = None,
         barrier: CoordinatorBarrier | None = None,
     ) -> None:
         self.data_root = Path(data_root)
@@ -245,27 +244,54 @@ class ParquetLakehouseWriter:
 
             rel_path = str(destination_path.relative_to(self.data_root)).replace("\\", "/")
 
-            # Register in SQLite parquet_manifest if DB is configured
+            # Register in manifest catalog if DB is configured
             if self.db is not None:
-                manifest_id = f"man_{uuid.uuid4().hex[:12]}"
-                with self.db.transaction() as conn:
-                    conn.execute(
-                        """
-                        INSERT INTO parquet_manifest (
-                            id, organization_id, import_id, partition_date,
-                            file_path, checksum_sha256, row_count, status
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'ACTIVE');
-                        """,
-                        (
-                            manifest_id,
-                            organization_id,
-                            import_id,
-                            partition_date,
-                            rel_path,
-                            file_sha256,
-                            row_count,
-                        ),
-                    )
+                db_backend = getattr(self.db, "backend", None)
+                if str(db_backend).lower() == "postgresql":
+                    manifest_id = str(uuid.uuid4())
+                    with self.db.transaction() as conn:
+                        conn.execute(
+                            """
+                            INSERT INTO dataset_manifests (
+                                id, org_id, import_id, version,
+                                parquet_object_key, checksum_sha256, row_count, status
+                            ) VALUES (%s, %s, %s, %s, %s, %s, %s, 'ACTIVE')
+                            ON CONFLICT (org_id, parquet_object_key) DO UPDATE
+                            SET checksum_sha256 = EXCLUDED.checksum_sha256,
+                                row_count = EXCLUDED.row_count,
+                                status = EXCLUDED.status,
+                                updated_at = NOW();
+                            """,
+                            (
+                                manifest_id,
+                                organization_id,
+                                import_id,
+                                1,
+                                rel_path,
+                                file_sha256,
+                                row_count,
+                            ),
+                        )
+                else:
+                    manifest_id = f"man_{uuid.uuid4().hex[:12]}"
+                    with self.db.transaction() as conn:
+                        conn.execute(
+                            """
+                            INSERT INTO parquet_manifest (
+                                id, organization_id, import_id, partition_date,
+                                file_path, checksum_sha256, row_count, status
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'ACTIVE');
+                            """,
+                            (
+                                manifest_id,
+                                organization_id,
+                                import_id,
+                                partition_date,
+                                rel_path,
+                                file_sha256,
+                                row_count,
+                            ),
+                        )
 
         return CommittedParquetChunk(
             partition_date=partition_date,

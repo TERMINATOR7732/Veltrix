@@ -19,6 +19,7 @@ from veltrix_daemon.ingestion.models import (
     CloudAccount,
     CloudAccountStatus,
     CloudProvider,
+    DatasetSummary,
     ImportStatus,
     IngestionCheckpoint,
     PeriodStatus,
@@ -138,6 +139,7 @@ class BillingImportRepository:
         cloud_account_id: str | None = None,
         billing_period_start: str | None = None,
         billing_period_end: str | None = None,
+        raw_object_key: str | None = None,
     ) -> BillingImport:
         """Register a new billing ingestion job in the RECEIVED state."""
         import_id = f"imp_{uuid.uuid4().hex[:12]}"
@@ -147,8 +149,8 @@ class BillingImportRepository:
                 INSERT INTO billing_imports (
                     id, organization_id, cloud_account_id, source_type,
                     file_name, file_sha256, raw_byte_size, status,
-                    billing_period_start, billing_period_end
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    billing_period_start, billing_period_end, raw_object_key
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """,
                 (
                     import_id,
@@ -161,6 +163,7 @@ class BillingImportRepository:
                     ImportStatus.RECEIVED.value,
                     billing_period_start,
                     billing_period_end,
+                    raw_object_key,
                 ),
             )
         return self.get_by_id(organization_id, import_id)  # type: ignore[return-value]
@@ -170,7 +173,7 @@ class BillingImportRepository:
         row = self.db.execute_one(
             """
             SELECT id, organization_id, cloud_account_id, source_type,
-                   file_name, file_sha256, raw_byte_size, row_count,
+                   file_name, file_sha256, raw_object_key, raw_byte_size, row_count,
                    error_count, billing_period_start, billing_period_end,
                    status, error_message, created_at, updated_at
             FROM billing_imports
@@ -189,7 +192,7 @@ class BillingImportRepository:
         row = self.db.execute_one(
             """
             SELECT id, organization_id, cloud_account_id, source_type,
-                   file_name, file_sha256, raw_byte_size, row_count,
+                   file_name, file_sha256, raw_object_key, raw_byte_size, row_count,
                    error_count, billing_period_start, billing_period_end,
                    status, error_message, created_at, updated_at
             FROM billing_imports
@@ -249,7 +252,7 @@ class BillingImportRepository:
         rows = self.db.execute_query(
             """
             SELECT id, organization_id, cloud_account_id, source_type,
-                   file_name, file_sha256, raw_byte_size, row_count,
+                   file_name, file_sha256, raw_object_key, raw_byte_size, row_count,
                    error_count, billing_period_start, billing_period_end,
                    status, error_message, created_at, updated_at
             FROM billing_imports
@@ -268,7 +271,7 @@ class BillingImportRepository:
         rows = self.db.execute_query(
             """
             SELECT id, organization_id, cloud_account_id, source_type,
-                   file_name, file_sha256, raw_byte_size, row_count,
+                   file_name, file_sha256, raw_object_key, raw_byte_size, row_count,
                    error_count, billing_period_start, billing_period_end,
                    status, error_message, created_at, updated_at
             FROM billing_imports
@@ -305,7 +308,7 @@ class BillingImportRepository:
         if organization_id:
             query = f"""
                 SELECT id, organization_id, cloud_account_id, source_type,
-                       file_name, file_sha256, raw_byte_size, row_count,
+                       file_name, file_sha256, raw_object_key, raw_byte_size, row_count,
                        error_count, billing_period_start, billing_period_end,
                        status, error_message, created_at, updated_at
                 FROM billing_imports
@@ -316,7 +319,7 @@ class BillingImportRepository:
         else:
             query = f"""
                 SELECT id, organization_id, cloud_account_id, source_type,
-                       file_name, file_sha256, raw_byte_size, row_count,
+                       file_name, file_sha256, raw_object_key, raw_byte_size, row_count,
                        error_count, billing_period_start, billing_period_end,
                        status, error_message, created_at, updated_at
                 FROM billing_imports
@@ -327,6 +330,34 @@ class BillingImportRepository:
 
         rows = self.db.execute_query(query, tuple(params))
         return [BillingImport(**dict(r)) for r in rows]
+
+    def get_active_manifest_paths(self, organization_id: str, import_id: str) -> list[str]:
+        """Retrieve active partition file paths for an import job."""
+        rows = self.db.execute_query(
+            """
+            SELECT file_path FROM parquet_manifest
+            WHERE organization_id = ? AND import_id = ? AND status = 'ACTIVE';
+            """,
+            (organization_id, import_id),
+        )
+        return [str(r["file_path"]) for r in rows]
+
+    def list_datasets(
+        self, organization_id: str, limit: int = 50, offset: int = 0
+    ) -> list[DatasetSummary]:
+        """List active published lakehouse datasets with manifests."""
+        rows = self.db.execute_query(
+            """
+            SELECT id, organization_id, import_id, 1 as version, partition_date,
+                   file_path, checksum_sha256, row_count, status, created_at
+            FROM parquet_manifest
+            WHERE organization_id = ? AND status = 'ACTIVE'
+            ORDER BY created_at DESC
+            LIMIT ? OFFSET ?;
+            """,
+            (organization_id, limit, offset),
+        )
+        return [DatasetSummary(**dict(r)) for r in rows]
 
 
 class QuarantineRepository:

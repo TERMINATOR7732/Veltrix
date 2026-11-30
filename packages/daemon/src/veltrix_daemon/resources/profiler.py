@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 import math
 from collections.abc import Sequence
+from datetime import UTC, datetime
 
 from veltrix_daemon.resources.models import UtilizationProfile, UtilizationState
 
@@ -109,11 +110,16 @@ def profile_utilization(
             warnings=["No metric samples available for profiling."],
         )
 
-    # 1. CPU Percentiles
+    # 1. CPU Statistics & Percentiles
     p50_cpu = round(calculate_percentile(cpu_series, 50.0), 4)
     p95_cpu = round(calculate_percentile(cpu_series, 95.0), 4)
     p99_cpu = round(calculate_percentile(cpu_series, 99.0), 4)
     peak_cpu = round(max(cpu_series), 4)
+    mean_cpu = round(sum(cpu_series) / sample_count, 4)
+    min_cpu = round(min(cpu_series), 4)
+
+    # Peak period timestamps or indices exceeding P99
+    peak_periods: list[str] = [f"sample_idx_{i}" for i, v in enumerate(cpu_series) if v >= p99_cpu]
 
     # 2. Burstiness Evaluation
     beta, is_bursty, is_protected = evaluate_burstiness(p50_cpu, p99_cpu)
@@ -123,17 +129,21 @@ def profile_utilization(
             f"P99={p99_cpu:.1%}, Beta={beta:.1f}). Downsizing strictly prohibited."
         )
 
-    # 3. Memory Percentiles & In-Guest Invariant Check
+    # 3. Memory Statistics & In-Guest Invariant Check
     p50_mem: float | None = None
     p95_mem: float | None = None
     p99_mem: float | None = None
     peak_mem: float | None = None
+    mean_mem: float | None = None
+    min_mem: float | None = None
 
     if memory_series is not None and len(memory_series) > 0:
         p50_mem = round(calculate_percentile(memory_series, 50.0), 4)
         p95_mem = round(calculate_percentile(memory_series, 95.0), 4)
         p99_mem = round(calculate_percentile(memory_series, 99.0), 4)
         peak_mem = round(max(memory_series), 4)
+        mean_mem = round(sum(memory_series) / len(memory_series), 4)
+        min_mem = round(min(memory_series), 4)
 
         # SCN-P07-036: Memory Saturation Headroom Alert Trigger
         # If P99 memory >= 90% (0.90) or headroom < 10%
@@ -186,6 +196,23 @@ def profile_utilization(
     if p99_iops is not None and p99_iops > 1000.0:
         limiting = "STORAGE_IOPS"
 
+    # 7. Coverage and Freshness
+    coverage = round(min(1.0, sample_count / max(sample_count, min_samples)), 4)
+    freshness: float | None = None
+    if observation_end:
+        try:
+            end_clean = (
+                observation_end[:-1] + "+00:00"
+                if observation_end.endswith("Z")
+                else observation_end
+            )
+            end_dt = datetime.fromisoformat(end_clean)
+            if end_dt.tzinfo is None:
+                end_dt = end_dt.replace(tzinfo=UTC)
+            freshness = round(max(0.0, (datetime.now(UTC) - end_dt).total_seconds()), 1)
+        except Exception:
+            freshness = None
+
     return UtilizationProfile(
         resource_id=resource_id,
         observation_start=observation_start,
@@ -195,10 +222,14 @@ def profile_utilization(
         p95_cpu=p95_cpu,
         p99_cpu=p99_cpu,
         peak_cpu=peak_cpu,
+        mean_cpu=mean_cpu,
+        min_cpu=min_cpu,
         p50_memory=p50_mem,
         p95_memory=p95_mem,
         p99_memory=p99_mem,
         peak_memory=peak_mem,
+        mean_memory=mean_mem,
+        min_memory=min_mem,
         p99_iops=p99_iops,
         peak_iops=peak_iops,
         p99_network_bytes=p99_net,
@@ -207,5 +238,9 @@ def profile_utilization(
         is_downsize_protected=is_protected,
         utilization_state=state,
         limiting_dimension=limiting,
+        calculation_method="LINEAR_INTERPOLATION",
+        data_coverage_ratio=coverage,
+        freshness_seconds=freshness,
+        peak_periods=peak_periods,
         warnings=warnings,
     )

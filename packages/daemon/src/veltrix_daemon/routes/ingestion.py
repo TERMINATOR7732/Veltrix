@@ -18,10 +18,13 @@ from veltrix_daemon.api.dependencies import (
     IngestionServiceDep,
     require_permission,
 )
+from veltrix_daemon.config import Settings, get_settings
 from veltrix_daemon.ingestion.models import (
     BillingImportResponse,
     BillingPeriod,
+    DatasetSummary,
     QuarantineRecord,
+    RawArtifactResponse,
     ReconciliationReport,
 )
 from veltrix_daemon.ingestion.pipeline import (
@@ -60,6 +63,7 @@ async def upload_billing_file(
     context: SourcesImportDep,
     ingestion_service: IngestionServiceDep,
     file: Annotated[UploadFile, File(...)],
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> BillingImportResponse:
     """Upload and ingest a billing dataset (FOCUS 1.2, FOCUS 1.0, or IBM Native CSV/Gzip)."""
     if org_id != context.organization_id:
@@ -69,12 +73,31 @@ async def upload_billing_file(
         )
 
     filename = file.filename or "upload.csv"
+    max_bytes = max(1, settings.max_body_size_mb) * 1024 * 1024
+    chunks: list[bytes] = []
+    total_read = 0
     try:
-        raw_payload = await file.read()
+        while True:
+            chunk = await file.read(1024 * 1024)
+            if not chunk:
+                break
+            total_read += len(chunk)
+            if total_read > max_bytes:
+                raise HTTPException(
+                    status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                    detail=(
+                        f"Uploaded payload exceeds configured {settings.max_body_size_mb} MB limit."
+                    ),
+                )
+            chunks.append(chunk)
+        raw_payload = b"".join(chunks)
+    except HTTPException:
+        raise
     except Exception as exc:
+        logger.warning("Failed to read uploaded billing file '%s': %s", filename, exc)
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Failed to read uploaded file: {exc}",
+            detail="Failed to read uploaded file.",
         ) from exc
 
     try:
@@ -187,6 +210,67 @@ async def list_quarantined_records(
             detail="Organization not found in current context.",
         )
     return ingestion_service.list_quarantined_records(org_id, job_id, context=context)
+
+
+@router.get("/{org_id}/ingest/jobs/{job_id}/raw", response_model=RawArtifactResponse)
+async def get_raw_artifact_provenance(
+    org_id: str,
+    job_id: str,
+    context: CostsReadDep,
+    ingestion_service: IngestionServiceDep,
+) -> RawArtifactResponse:
+    """Retrieve immutable raw vault artifact provenance and metadata."""
+    if org_id != context.organization_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Organization not found in current context.",
+        )
+    raw_art = ingestion_service.get_raw_artifact_metadata(org_id, job_id, context=context)
+    if not raw_art:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Raw vault artifact for ingestion job '{job_id}' not found.",
+        )
+    return raw_art
+
+
+@router.get("/{org_id}/ingest/datasets", response_model=list[DatasetSummary])
+async def list_published_datasets(
+    org_id: str,
+    context: CostsReadDep,
+    ingestion_service: IngestionServiceDep,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+) -> list[DatasetSummary]:
+    """List published Lakehouse datasets for an organization."""
+    if org_id != context.organization_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Organization not found in current context.",
+        )
+    return ingestion_service.list_datasets(org_id, limit=limit, offset=offset, context=context)
+
+
+@router.get("/{org_id}/ingest/datasets/{dataset_id}", response_model=dict[str, Any])
+async def get_dataset_details(
+    org_id: str,
+    dataset_id: str,
+    context: CostsReadDep,
+    ingestion_service: IngestionServiceDep,
+) -> dict[str, Any]:
+    """Retrieve published dataset manifest by import or dataset ID."""
+    if org_id != context.organization_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Organization not found in current context.",
+        )
+    version = ingestion_service.get_dataset(org_id, dataset_id, context=context)
+    if not version:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Dataset manifest for '{dataset_id}' not found.",
+        )
+    return json.loads(version.manifest_json)  # type: ignore[no-any-return]
 
 
 # --- Billing Periods Governance Routes ---

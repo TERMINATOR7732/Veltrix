@@ -1,4 +1,4 @@
-"""Entry point for running Veltrix Daemon.
+"""Entry point for running Veltrix Daemon and CLI.
 
 Provides ASGI module target (veltrix_daemon.main:app) and direct CLI invocation.
 """
@@ -25,8 +25,18 @@ def run() -> None:
     )
 
 
+def cli_entry() -> None:
+    """CLI dispatch entry point."""
+    from veltrix_daemon.cli.main import main
+
+    sys.exit(main())
+
+
 if __name__ == "__main__":
-    try:
-        run()
-    except KeyboardInterrupt:
-        sys.exit(0)
+    if len(sys.argv) > 1 and sys.argv[1] not in ("run", "serve"):
+        cli_entry()
+    else:
+        try:
+            run()
+        except KeyboardInterrupt:
+            sys.exit(0)

@@ -12,6 +12,15 @@ from veltrix_daemon.analytics.connection import DuckDBConnectionManager
 from veltrix_daemon.analytics.service import AnalyticsService
 from veltrix_daemon.config import Settings, get_settings
 from veltrix_daemon.ingestion.pipeline import IngestionPipeline
+from veltrix_daemon.ingestion.postgres_repositories import (
+    PgBillingImportRepository,
+    PgBillingImportVersionRepository,
+    PgBillingPeriodRepository,
+    PgCloudAccountRepository,
+    PgIngestionCheckpointRepository,
+    PgQuarantineRepository,
+    PgReconciliationRepository,
+)
 from veltrix_daemon.ingestion.repositories import (
     BillingImportRepository,
     BillingImportVersionRepository,
@@ -71,6 +80,7 @@ from veltrix_daemon.storage.db import (
     select_database_backend,
 )
 from veltrix_daemon.storage.parquet import ParquetLakehouseWriter
+from veltrix_daemon.storage.vault import RawVaultManager
 from veltrix_daemon.verifier.service import SavingsVerificationService
 
 logger = logging.getLogger("veltrix_daemon.api.dependencies")
@@ -210,6 +220,8 @@ def get_auth_service(
         session_repo=session_repo,
         audit_repo=audit_repo,
         data_dir=settings.data_dir,
+        idle_timeout_hours=settings.session_idle_hours,
+        max_lifetime_hours=settings.session_max_hours,
     )
 
 
@@ -558,48 +570,72 @@ def require_permission(required_perm: Permission) -> Any:
     return dependency
 
 
-def get_cloud_account_repo(db: DbDep) -> CloudAccountRepository:
-    return CloudAccountRepository(db)
+def get_raw_vault(
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> RawVaultManager:
+    """Provide application-scoped immutable RawVaultManager."""
+    return RawVaultManager(data_root=settings.data_dir)
 
 
-def get_billing_import_repo(db: DbDep) -> BillingImportRepository:
-    return BillingImportRepository(db)
+RawVaultDep = Annotated[RawVaultManager, Depends(get_raw_vault)]
 
 
-def get_quarantine_repo(db: DbDep) -> QuarantineRepository:
-    return QuarantineRepository(db)
+def get_cloud_account_repo(db_provider: DbProviderDep) -> Any:
+    if db_provider.backend == DatabaseBackend.POSTGRESQL:
+        return PgCloudAccountRepository(db_provider)
+    return CloudAccountRepository(cast(DatabaseManager, db_provider))
 
 
-def get_version_repo(db: DbDep) -> BillingImportVersionRepository:
-    return BillingImportVersionRepository(db)
+def get_billing_import_repo(db_provider: DbProviderDep) -> Any:
+    if db_provider.backend == DatabaseBackend.POSTGRESQL:
+        return PgBillingImportRepository(db_provider)
+    return BillingImportRepository(cast(DatabaseManager, db_provider))
 
 
-def get_period_repo(db: DbDep) -> BillingPeriodRepository:
-    return BillingPeriodRepository(db)
+def get_quarantine_repo(db_provider: DbProviderDep) -> Any:
+    if db_provider.backend == DatabaseBackend.POSTGRESQL:
+        return PgQuarantineRepository(db_provider)
+    return QuarantineRepository(cast(DatabaseManager, db_provider))
 
 
-def get_recon_repo(db: DbDep) -> ReconciliationRepository:
-    return ReconciliationRepository(db)
+def get_version_repo(db_provider: DbProviderDep) -> Any:
+    if db_provider.backend == DatabaseBackend.POSTGRESQL:
+        return PgBillingImportVersionRepository(db_provider)
+    return BillingImportVersionRepository(cast(DatabaseManager, db_provider))
 
 
-def get_checkpoint_repo(db: DbDep) -> IngestionCheckpointRepository:
-    return IngestionCheckpointRepository(db)
+def get_period_repo(db_provider: DbProviderDep) -> Any:
+    if db_provider.backend == DatabaseBackend.POSTGRESQL:
+        return PgBillingPeriodRepository(db_provider)
+    return BillingPeriodRepository(cast(DatabaseManager, db_provider))
 
 
-CloudAccountRepoDep = Annotated[CloudAccountRepository, Depends(get_cloud_account_repo)]
-BillingImportRepoDep = Annotated[BillingImportRepository, Depends(get_billing_import_repo)]
-QuarantineRepoDep = Annotated[QuarantineRepository, Depends(get_quarantine_repo)]
-BillingImportVersionRepoDep = Annotated[BillingImportVersionRepository, Depends(get_version_repo)]
-BillingPeriodRepoDep = Annotated[BillingPeriodRepository, Depends(get_period_repo)]
-ReconciliationRepoDep = Annotated[ReconciliationRepository, Depends(get_recon_repo)]
-CheckpointRepoDep = Annotated[IngestionCheckpointRepository, Depends(get_checkpoint_repo)]
+def get_recon_repo(db_provider: DbProviderDep) -> Any:
+    if db_provider.backend == DatabaseBackend.POSTGRESQL:
+        return PgReconciliationRepository(db_provider)
+    return ReconciliationRepository(cast(DatabaseManager, db_provider))
+
+
+def get_checkpoint_repo(db_provider: DbProviderDep) -> Any:
+    if db_provider.backend == DatabaseBackend.POSTGRESQL:
+        return PgIngestionCheckpointRepository(db_provider)
+    return IngestionCheckpointRepository(cast(DatabaseManager, db_provider))
+
+
+CloudAccountRepoDep = Annotated[Any, Depends(get_cloud_account_repo)]
+BillingImportRepoDep = Annotated[Any, Depends(get_billing_import_repo)]
+QuarantineRepoDep = Annotated[Any, Depends(get_quarantine_repo)]
+BillingImportVersionRepoDep = Annotated[Any, Depends(get_version_repo)]
+BillingPeriodRepoDep = Annotated[Any, Depends(get_period_repo)]
+ReconciliationRepoDep = Annotated[Any, Depends(get_recon_repo)]
+CheckpointRepoDep = Annotated[Any, Depends(get_checkpoint_repo)]
 
 
 def get_lakehouse_writer(
     settings: Annotated[Settings, Depends(get_settings)],
-    db: DbDep,
+    db_provider: DbProviderDep,
 ) -> ParquetLakehouseWriter:
-    return ParquetLakehouseWriter(data_root=settings.data_dir, db=db)
+    return ParquetLakehouseWriter(data_root=settings.data_dir, db=db_provider)
 
 
 LakehouseWriterDep = Annotated[ParquetLakehouseWriter, Depends(get_lakehouse_writer)]
@@ -627,6 +663,7 @@ def get_ingestion_pipeline(
     lakehouse_writer: LakehouseWriterDep,
     period_repo: BillingPeriodRepoDep,
     recon_repo: ReconciliationRepoDep,
+    raw_vault: RawVaultDep,
 ) -> IngestionPipeline:
     return IngestionPipeline(
         import_repo=import_repo,
@@ -635,6 +672,7 @@ def get_ingestion_pipeline(
         lakehouse_writer=lakehouse_writer,
         period_repo=period_repo,
         recon_repo=recon_repo,
+        raw_vault=raw_vault,
     )
 
 
@@ -660,6 +698,7 @@ def get_ingestion_service(
     period_repo: BillingPeriodRepoDep,
     recon_repo: ReconciliationRepoDep,
     recovery_manager: RecoveryManagerDep,
+    raw_vault: RawVaultDep,
 ) -> IngestionService:
     return IngestionService(
         pipeline=pipeline,
@@ -670,6 +709,7 @@ def get_ingestion_service(
         period_repo=period_repo,
         recon_repo=recon_repo,
         recovery_manager=recovery_manager,
+        raw_vault=raw_vault,
     )
 
 
@@ -703,10 +743,12 @@ AnalyticsServiceDep = Annotated[AnalyticsService, Depends(get_analytics_service)
 def get_resource_service(
     db: DbDep,
     secret_service: SecretServiceDep,
+    duckdb_mgr: DuckDBManagerDep,
 ) -> ResourceService:
     return ResourceService(
         db_manager=db,
         secret_service=secret_service,
+        duckdb_manager=duckdb_mgr,
     )
 
 
@@ -714,6 +756,10 @@ ResourceServiceDep = Annotated[ResourceService, Depends(get_resource_service)]
 ResourcesReadDep = Annotated[
     TenantContext,
     Depends(require_permission(Permission.RESOURCES_READ)),
+]
+ResourcesWriteDep = Annotated[
+    TenantContext,
+    Depends(require_permission(Permission.RESOURCES_WRITE)),
 ]
 
 

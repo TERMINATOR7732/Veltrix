@@ -12,17 +12,19 @@ Implements MS-07 capabilities:
 from __future__ import annotations
 
 import contextlib
+import glob
 import json
 import logging
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from veltrix_daemon.resources.metrics import (
     compute_15m_rollups,
+    normalize_metric_sample,
     order_metric_stream,
-    sanitize_metric_name,
+    parse_iso_timestamp,
 )
 from veltrix_daemon.resources.metrics import (
     purge_stale_metrics as purge_metrics_db,
@@ -32,13 +34,18 @@ from veltrix_daemon.resources.models import (
     BillingState,
     CanonicalResourceIdentity,
     DiscoveryState,
+    IdleResourceFinding,
     MetricSample,
+    MetricsIngestionStatus,
     OrphanFinding,
     RelationshipType,
+    ResourceCostCorrelation,
+    ResourceEvidencePackage,
     ResourceRelationship,
     ResourceType,
     RightsizingRecommendation,
     SizingState,
+    TopologyGraphSummary,
     UtilizationProfile,
     UtilizationState,
     WorkloadClass,
@@ -55,6 +62,9 @@ from veltrix_daemon.security.models import (
 from veltrix_daemon.security.rbac import AccessDeniedError, AuthorizationError
 from veltrix_daemon.security.services import SecretService
 from veltrix_daemon.storage.db import DatabaseManager
+
+if TYPE_CHECKING:
+    from veltrix_daemon.analytics.connection import DuckDBConnectionManager
 
 logger = logging.getLogger("veltrix_daemon.resources.service")
 
@@ -110,9 +120,11 @@ class ResourceService:
         self,
         db_manager: DatabaseManager,
         secret_service: SecretService | None = None,
+        duckdb_manager: DuckDBConnectionManager | None = None,
     ) -> None:
         self.db = db_manager
         self.secret_service = secret_service
+        self.duckdb_manager = duckdb_manager
         self.orphan_engine = OrphanDetectionEngine()
         self.rightsizing_engine = RightsizingEngine()
         # In-memory graph cache per tenant
@@ -147,6 +159,15 @@ class ResourceService:
 
         return graph
 
+    def get_topology_summary(
+        self,
+        organization_id: str,
+        context: TenantContext | InternalWorkerContext | None,
+    ) -> TopologyGraphSummary:
+        """Compute structural summary of topological DAG for an organization."""
+        graph = self.get_topology_graph(organization_id, context)
+        return graph.get_summary()
+
     def register_resource(
         self,
         organization_id: str,
@@ -156,11 +177,56 @@ class ResourceService:
         """Register or update an infrastructure asset in the tenant inventory."""
         enforce_resource_authorization(
             organization_id=organization_id,
-            required_permission=Permission.RESOURCES_READ,
+            required_permission=Permission.RESOURCES_WRITE,
             worker_operation="resources:register",
             context=context,
             secret_service=self.secret_service,
         )
+
+        if not resource.id or not resource.id.strip():
+            raise ValueError("Resource ID cannot be empty.")
+        if not resource.name or not resource.name.strip():
+            raise ValueError("Resource name cannot be empty.")
+        if resource.organization_id != organization_id:
+            raise CrossTenantTopologyError(
+                f"Resource '{resource.id}' org '{resource.organization_id}' "
+                f"does not match requested org '{organization_id}'."
+            )
+
+        # Detect conflicting observations for existing resource
+        with self.db.connection() as conn:
+            cur = conn.execute(
+                "SELECT organization_id, resource_type FROM resources WHERE id = ?",
+                (resource.id,),
+            )
+            existing = cur.fetchone()
+            if existing is not None:
+                existing_org = str(existing[0])
+                existing_type = str(existing[1])
+                if existing_org != organization_id:
+                    raise CrossTenantTopologyError(
+                        f"Resource '{resource.id}' already belongs to org '{existing_org}'."
+                    )
+                if existing_type != resource.resource_type.value:
+                    raise ValueError(
+                        f"Conflicting resource observation: resource_type cannot be changed "
+                        f"from '{existing_type}' to '{resource.resource_type.value}' "
+                        f"for resource '{resource.id}'."
+                    )
+
+        # Pack full multi-cloud metadata into configuration_json
+        config_payload = dict(resource.configuration)
+        config_payload["_extra_metadata"] = {
+            "provider": resource.provider,
+            "provider_resource_type": resource.provider_resource_type,
+            "project_id": resource.project_id,
+            "environment": resource.environment,
+            "owner": resource.owner,
+            "lifecycle_state": resource.lifecycle_state,
+            "parent_resource_id": resource.parent_resource_id,
+            "dependency_ids": resource.dependency_ids,
+            "source_provenance": resource.source_provenance,
+        }
 
         with self.db.transaction() as conn:
             conn.execute(
@@ -202,7 +268,7 @@ class ResourceService:
                     resource.utilization_state.value,
                     resource.sizing_state.value,
                     resource.billing_state.value,
-                    json.dumps(resource.configuration),
+                    json.dumps(config_payload),
                     json.dumps(resource.tags),
                     resource.first_seen_at,
                     resource.last_seen_at,
@@ -249,25 +315,36 @@ class ResourceService:
             rows = cursor.fetchall()
             results: list[CanonicalResourceIdentity] = []
             for r in rows:
+                raw_config = json.loads(r[15])
+                extra = raw_config.pop("_extra_metadata", {})
                 results.append(
                     CanonicalResourceIdentity(
                         id=str(r[0]),
                         organization_id=str(r[1]),
                         cloud_account_id=str(r[2]) if r[2] else None,
+                        project_id=extra.get("project_id"),
                         crn=str(r[3]),
+                        provider=extra.get("provider", "ibm_cloud"),
+                        provider_resource_type=extra.get("provider_resource_type"),
                         provider_native_id=str(r[4]),
                         name=str(r[5]),
                         resource_type=ResourceType(str(r[6])),
                         region=str(r[7]),
                         zone=str(r[8]) if r[8] else None,
+                        environment=extra.get("environment"),
+                        owner=extra.get("owner"),
                         status=str(r[9]),
+                        lifecycle_state=extra.get("lifecycle_state"),
                         discovery_state=DiscoveryState(str(r[10])),
                         attachment_state=AttachmentState(str(r[11])),
                         utilization_state=UtilizationState(str(r[12])),
                         sizing_state=SizingState(str(r[13])),
                         billing_state=BillingState(str(r[14])),
-                        configuration=json.loads(r[15]),
+                        configuration=raw_config,
                         tags=json.loads(r[16]),
+                        parent_resource_id=extra.get("parent_resource_id"),
+                        dependency_ids=extra.get("dependency_ids", []),
+                        source_provenance=extra.get("source_provenance", "PROVIDER_API"),
                         first_seen_at=str(r[17]),
                         last_seen_at=str(r[18]),
                         is_deleted_from_provider=bool(r[19]),
@@ -294,11 +371,20 @@ class ResourceService:
         """Register a topological relationship edge."""
         enforce_resource_authorization(
             organization_id=organization_id,
-            required_permission=Permission.RESOURCES_READ,
+            required_permission=Permission.RESOURCES_WRITE,
             worker_operation="resources:relationship:add",
             context=context,
             secret_service=self.secret_service,
         )
+
+        if relationship.source_resource_id == relationship.target_resource_id:
+            raise ValueError("Self-referential relationships are not permitted.")
+
+        if relationship.organization_id != organization_id:
+            raise CrossTenantTopologyError(
+                f"Relationship org '{relationship.organization_id}' "
+                f"does not match '{organization_id}'."
+            )
 
         with self.db.transaction() as conn:
             conn.execute(
@@ -368,10 +454,10 @@ class ResourceService:
         samples: list[MetricSample],
         context: TenantContext | InternalWorkerContext | None,
     ) -> int:
-        """Ingest, sanitize, order, and rollup metric samples (WP-07.1 & WP-07.2)."""
+        """Ingest, normalize, deduplicate, order, and rollup metric samples (WP-07.1 & WP-07.2)."""
         enforce_resource_authorization(
             organization_id=organization_id,
-            required_permission=Permission.RESOURCES_READ,
+            required_permission=Permission.RESOURCES_WRITE,
             worker_operation="resources:metrics:ingest",
             context=context,
             secret_service=self.secret_service,
@@ -380,15 +466,24 @@ class ResourceService:
         if not samples:
             return 0
 
-        # 1. Sanitize Metric Names (SCN-P07-2-018)
-        valid_samples: list[MetricSample] = []
+        # 1. Normalize, Validate, and Deduplicate Samples (SCN-P07-2-018)
+        normalized_samples: list[MetricSample] = []
+        seen_keys: set[tuple[str, str, str]] = set()
+
         for s in samples:
-            s_name = sanitize_metric_name(s.metric_name)
-            s_copy = s.model_copy(update={"metric_name": s_name})
-            valid_samples.append(s_copy)
+            if s.organization_id != organization_id:
+                raise AuthorizationError(
+                    f"Metric sample org '{s.organization_id}' does not match '{organization_id}'."
+                )
+            norm_sample = normalize_metric_sample(s)
+            key = (norm_sample.resource_id, norm_sample.metric_name, norm_sample.timestamp)
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            normalized_samples.append(norm_sample)
 
         # 2. Sort Stream to Handle Clock Skew (SCN-P07-2-019)
-        ordered_samples = order_metric_stream(valid_samples)
+        ordered_samples = order_metric_stream(normalized_samples)
 
         # 3. Compute 15m Rollups (SCN-P07-032)
         rollups = compute_15m_rollups(ordered_samples)
@@ -665,7 +760,7 @@ class ResourceService:
         """Purge metric records older than retention threshold (SCN-P07-033)."""
         enforce_resource_authorization(
             organization_id=organization_id,
-            required_permission=Permission.RESOURCES_READ,
+            required_permission=Permission.RESOURCES_WRITE,
             worker_operation="resources:metrics:purge",
             context=context,
             secret_service=self.secret_service,
@@ -676,4 +771,304 @@ class ResourceService:
             organization_id=organization_id,
             retention_days=retention_days,
             now=now,
+        )
+
+    def get_metrics_status(
+        self,
+        organization_id: str,
+        context: TenantContext | InternalWorkerContext | None,
+    ) -> MetricsIngestionStatus:
+        """Report metric samples and rollup counts, timestamps, and freshness."""
+        enforce_resource_authorization(
+            organization_id=organization_id,
+            required_permission=Permission.RESOURCES_READ,
+            worker_operation="resources:metrics:status",
+            context=context,
+            secret_service=self.secret_service,
+        )
+
+        with self.db.connection() as conn:
+            cur1 = conn.execute(
+                """
+                SELECT COUNT(*), MIN(timestamp), MAX(timestamp)
+                FROM resource_metric_samples
+                WHERE organization_id = ?;
+                """,
+                (organization_id,),
+            )
+            sample_row = cur1.fetchone()
+            total_samples = int(sample_row[0]) if sample_row else 0
+            oldest_ts = str(sample_row[1]) if sample_row and sample_row[1] else None
+            newest_ts = str(sample_row[2]) if sample_row and sample_row[2] else None
+
+            cur2 = conn.execute(
+                """
+                SELECT COUNT(*)
+                FROM resource_metric_rollups_15m
+                WHERE organization_id = ?;
+                """,
+                (organization_id,),
+            )
+            rollup_row = cur2.fetchone()
+            total_rollups = int(rollup_row[0]) if rollup_row else 0
+
+        freshness: float | None = None
+        if newest_ts:
+            try:
+                dt = parse_iso_timestamp(newest_ts)
+                freshness = round(max(0.0, (datetime.now(UTC) - dt).total_seconds()), 1)
+            except Exception:
+                freshness = None
+
+        return MetricsIngestionStatus(
+            organization_id=organization_id,
+            total_samples=total_samples,
+            total_rollups_15m=total_rollups,
+            oldest_sample_ts=oldest_ts,
+            newest_sample_ts=newest_ts,
+            freshness_seconds=freshness,
+            quarantined_samples=0,
+        )
+
+    def get_idle_resources(
+        self,
+        organization_id: str,
+        context: TenantContext | InternalWorkerContext | None,
+        min_samples: int = 14,
+    ) -> list[IdleResourceFinding]:
+        """Detect and return idle or underutilized resources."""
+        enforce_resource_authorization(
+            organization_id=organization_id,
+            required_permission=Permission.RESOURCES_READ,
+            worker_operation="resources:idle:scan",
+            context=context,
+            secret_service=self.secret_service,
+        )
+
+        resources = self.list_resources(organization_id, context)
+        findings: list[IdleResourceFinding] = []
+
+        for res in resources:
+            profile = self.get_resource_profile(
+                organization_id=organization_id,
+                resource_id=res.id,
+                context=context,
+                min_samples=min_samples,
+            )
+
+            if profile.sample_count >= min_samples and profile.utilization_state in (
+                UtilizationState.COMPLETELY_IDLE,
+                UtilizationState.MOSTLY_IDLE,
+                UtilizationState.UNDERUTILIZED,
+            ):
+                evidence = {
+                    "utilization_state": profile.utilization_state.value,
+                    "p50_cpu": profile.p50_cpu,
+                    "p95_cpu": profile.p95_cpu,
+                    "peak_cpu": profile.peak_cpu,
+                    "p95_memory": profile.p95_memory,
+                    "peak_memory": profile.peak_memory,
+                    "sample_count": profile.sample_count,
+                    "observation_start": profile.observation_start,
+                    "observation_end": profile.observation_end,
+                    "limiting_dimension": profile.limiting_dimension,
+                    "is_bursty": profile.is_bursty,
+                    "is_downsize_protected": profile.is_downsize_protected,
+                }
+                findings.append(
+                    IdleResourceFinding(
+                        id=f"idle_{uuid.uuid4().hex[:12]}",
+                        organization_id=organization_id,
+                        resource_id=res.id,
+                        resource_name=res.name,
+                        resource_type=res.resource_type,
+                        utilization_state=profile.utilization_state,
+                        observation_window_hours=24.0,
+                        sample_count=profile.sample_count,
+                        p95_cpu=profile.p95_cpu,
+                        peak_cpu=profile.peak_cpu,
+                        mean_cpu=profile.mean_cpu,
+                        p95_memory=profile.p95_memory,
+                        peak_memory=profile.peak_memory,
+                        mean_memory=profile.mean_memory,
+                        evidence=evidence,
+                        detected_at=res.last_seen_at or datetime.now(UTC).isoformat(),
+                        status="ADVISORY_REVIEW",
+                    )
+                )
+
+        return findings
+
+    def get_resource_cost_correlation(
+        self,
+        organization_id: str,
+        resource_id: str,
+        cost_basis: str = "EFFECTIVE",
+        currency: str = "USD",
+        context: TenantContext | InternalWorkerContext | None = None,
+    ) -> ResourceCostCorrelation:
+        """Correlate resource identity with actual FOCUS 1.2 billing records without guessing."""
+        enforce_resource_authorization(
+            organization_id=organization_id,
+            required_permission=Permission.RESOURCES_READ,
+            worker_operation="resources:cost:correlate",
+            context=context,
+            secret_service=self.secret_service,
+        )
+
+        res = self.get_resource(organization_id, resource_id, context)
+        if res is None:
+            return ResourceCostCorrelation(
+                resource_id=resource_id,
+                organization_id=organization_id,
+                correlation_status="RESOURCE_NOT_FOUND",
+                cost_basis=cost_basis.upper(),
+                currency=currency,
+                total_cost="0.000000",
+                evidence={"reason": f"Resource '{resource_id}' does not exist in inventory."},
+            )
+
+        candidate_ids = [res.id]
+        if res.provider_native_id:
+            candidate_ids.append(res.provider_native_id)
+        if res.crn:
+            candidate_ids.append(res.crn)
+
+        # Check DuckDB analytical engine if available
+        if self.duckdb_manager is not None:
+            try:
+                parquet_dir = (
+                    self.duckdb_manager.data_root / "organizations" / organization_id / "lakehouse"
+                )
+                matching_files = glob.glob(str(parquet_dir / "**" / "*.parquet"), recursive=True)
+                if matching_files:
+                    parquet_glob = str(parquet_dir / "**" / "*.parquet").replace("\\", "/")
+                    cost_col = (
+                        "EffectiveCost" if cost_basis.upper() == "EFFECTIVE" else "BilledCost"
+                    )
+                    placeholders = ", ".join(["?"] * len(candidate_ids))
+                    query = f"""
+                        SELECT
+                            COUNT(*) as record_count,
+                            COALESCE(SUM({cost_col}), 0.0) as total_cost,
+                            MIN(BillingPeriodStart) as start_ts,
+                            MAX(BillingPeriodEnd) as end_ts,
+                            COALESCE(MIN(BilledCurrency), ?) as curr
+                        FROM read_parquet(?)
+                        WHERE ResourceId IN ({placeholders});
+                    """
+                    with self.duckdb_manager.read_connection(organization_id) as conn:
+                        row = conn.execute(
+                            query, [currency, parquet_glob, *candidate_ids]
+                        ).fetchone()
+                    if row and row[0] > 0:
+                        rec_count = int(row[0])
+                        tot_cost = Decimal(str(row[1])).quantize(Decimal("0.000001"))
+                        row_curr = str(row[4])
+                        return ResourceCostCorrelation(
+                            resource_id=resource_id,
+                            organization_id=organization_id,
+                            correlation_status="CORRELATED",
+                            cost_basis=cost_basis.upper(),
+                            currency=row_curr,
+                            total_cost=f"{tot_cost:.6f}",
+                            observation_start=str(row[2]) if row[2] else None,
+                            observation_end=str(row[3]) if row[3] else None,
+                            billing_record_count=rec_count,
+                            evidence={
+                                "matched_candidate_ids": candidate_ids,
+                                "cost_column": cost_col,
+                                "source_lakehouse_files": len(matching_files),
+                            },
+                        )
+            except Exception as exc:
+                logger.warning("Cost correlation query failed: %s", exc)
+
+        return ResourceCostCorrelation(
+            resource_id=resource_id,
+            organization_id=organization_id,
+            correlation_status="UNBILLED_OR_UNMATCHED",
+            cost_basis=cost_basis.upper(),
+            currency=currency,
+            total_cost="0.000000",
+            billing_record_count=0,
+            evidence={
+                "reason": (
+                    "No FOCUS 1.2 billing records match resource identifier "
+                    "in analytical lakehouse."
+                ),
+                "searched_identifiers": candidate_ids,
+            },
+        )
+
+    def get_resource_evidence(
+        self,
+        organization_id: str,
+        resource_id: str,
+        context: TenantContext | InternalWorkerContext | None,
+    ) -> ResourceEvidencePackage:
+        """Produce comprehensive evidence package uniting inventory, topology, and metrics."""
+        enforce_resource_authorization(
+            organization_id=organization_id,
+            required_permission=Permission.RESOURCES_READ,
+            worker_operation="resources:evidence",
+            context=context,
+            secret_service=self.secret_service,
+        )
+
+        res = self.get_resource(organization_id, resource_id, context)
+        if res is None:
+            raise ValueError(
+                f"Resource '{resource_id}' not found in organization '{organization_id}'."
+            )
+
+        graph = self.get_topology_graph(organization_id, context)
+        in_edges = len(graph.get_incoming_edges(resource_id))
+        out_edges = len(graph.get_outgoing_edges(resource_id))
+
+        profile = self.get_resource_profile(organization_id, resource_id, context)
+        cost_corr = self.get_resource_cost_correlation(
+            organization_id=organization_id,
+            resource_id=resource_id,
+            context=context,
+        )
+
+        # Check if idle
+        idle_finding: IdleResourceFinding | None = None
+        if profile.sample_count >= 14 and profile.utilization_state in (
+            UtilizationState.COMPLETELY_IDLE,
+            UtilizationState.MOSTLY_IDLE,
+            UtilizationState.UNDERUTILIZED,
+        ):
+            idle_finding = IdleResourceFinding(
+                id=f"idle_{uuid.uuid4().hex[:12]}",
+                organization_id=organization_id,
+                resource_id=res.id,
+                resource_name=res.name,
+                resource_type=res.resource_type,
+                utilization_state=profile.utilization_state,
+                observation_window_hours=24.0,
+                sample_count=profile.sample_count,
+                p95_cpu=profile.p95_cpu,
+                peak_cpu=profile.peak_cpu,
+                mean_cpu=profile.mean_cpu,
+                p95_memory=profile.p95_memory,
+                peak_memory=profile.peak_memory,
+                mean_memory=profile.mean_memory,
+                detected_at=res.last_seen_at or datetime.now(UTC).isoformat(),
+            )
+
+        # Check if orphan
+        orphans = self.scan_orphans(organization_id, context)
+        matching_orphan = next((o for o in orphans if o.resource_id == resource_id), None)
+
+        return ResourceEvidencePackage(
+            resource=res,
+            topology_incoming_count=in_edges,
+            topology_outgoing_count=out_edges,
+            attachment_state=res.attachment_state,
+            utilization_profile=profile if profile.sample_count > 0 else None,
+            idle_finding=idle_finding,
+            orphan_finding=matching_orphan,
+            cost_correlation=cost_corr,
         )
