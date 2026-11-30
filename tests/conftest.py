@@ -1,5 +1,7 @@
 """Pytest Global Fixtures for Veltrix Test Suite."""
 
+import subprocess
+import sys
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -10,6 +12,16 @@ from fastapi import FastAPI
 from veltrix_daemon.app import create_app
 from veltrix_daemon.config import Settings
 from veltrix_daemon.lifecycle import lifespan
+
+
+@pytest.fixture(scope="session", autouse=True)
+def ensure_synthetic_datasets() -> None:
+    """Ensure the 22-dataset synthetic library exists before scenario test execution."""
+    manifest = Path("data/synthetic/manifests/library_manifest.json")
+    if not manifest.exists():
+        gen_script = Path("scripts/generate_synthetic_datasets.py")
+        if gen_script.exists():
+            subprocess.run([sys.executable, str(gen_script)], check=True)
 
 
 @pytest.fixture(autouse=True)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -176,10 +177,13 @@ def _create_stub_audit_venv(
 def test_audit_deps_script_fail_closed_and_skip_handling(tmp_path: Path) -> None:
     """Verify audit_deps.ps1 enforces venv isolation, skip failure, and vuln exit codes."""
     script = REPO_ROOT / "scripts" / "audit_deps.ps1"
+    ps_bin = shutil.which("powershell") or shutil.which("pwsh")
+    if not ps_bin:
+        pytest.skip("PowerShell executable ('powershell' or 'pwsh') not available on this platform")
 
     def run_ps(*args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            ["powershell", "-ExecutionPolicy", "Bypass", "-File", str(script), *args],
+            [ps_bin, "-ExecutionPolicy", "Bypass", "-File", str(script), *args],
             cwd=str(REPO_ROOT),
             capture_output=True,
             text=True,

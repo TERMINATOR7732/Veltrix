@@ -280,6 +280,8 @@ def compute_mean_bias(actuals: list[Decimal], predicted: list[Decimal]) -> Decim
 
 # --- Candidate Forecasting Models ---
 
+MANDATED_FORECASTING_PHI: float = 0.95
+
 
 @dataclass
 class ModelParameters:
@@ -292,32 +294,40 @@ class ModelParameters:
 
 def fit_gardner_mckenzie(
     series: list[Decimal],
+    phi: float = MANDATED_FORECASTING_PHI,
+    *,
     phi_fixed: float | None = None,
 ) -> tuple[ModelParameters, list[Decimal]]:
-    """Fit Gardner-McKenzie Damped Trend model with phi in [0.80, 0.98] (SCN-P07-027).
+    """Fit Gardner-McKenzie Damped Trend model with baseline phi = 0.95 (SCN-P07-027).
+
+    The financial architecture strictly mandates phi = 0.95. Any override attempt
+    is rejected with ValueError to eliminate uncalibrated parameter drift.
 
     Equations:
     l_t = alpha * y_t + (1 - alpha) * (l_{t-1} + phi * b_{t-1})
     b_t = beta * (l_t - l_{t-1}) + (1 - beta) * phi * b_{t-1}
     y_hat_{t+1} = l_t + phi * b_t
     """
+    effective_phi = phi if phi_fixed is None else phi_fixed
+    if effective_phi != MANDATED_FORECASTING_PHI:
+        raise ValueError(
+            f"Invalid damping parameter phi={effective_phi}. "
+            "The financial architecture strictly mandates the approved baseline "
+            f"phi = {MANDATED_FORECASTING_PHI}."
+        )
+
     n = len(series)
     if n < 2:
         val = series[0] if n == 1 else Decimal("0")
-        return ModelParameters(0.5, 0.2, 0.95, val, Decimal("0")), [val] * n
+        return ModelParameters(0.5, 0.2, MANDATED_FORECASTING_PHI, val, Decimal("0")), [val] * n
 
-    # Parameter grid search for optimal (alpha, beta, phi)
+    # Parameter grid search for optimal (alpha, beta) with strictly enforced phi = 0.95
     alphas = [0.1, 0.3, 0.5, 0.7]
     betas = [0.05, 0.1, 0.2, 0.3]
-    # SCN-P07-027: phi must strictly lie in [0.80, 0.98]
-    phis = (
-        [phi_fixed]
-        if (phi_fixed is not None and 0.80 <= phi_fixed <= 0.98)
-        else [0.85, 0.90, 0.95, 0.98]
-    )
+    phi_dec = Decimal(str(MANDATED_FORECASTING_PHI))
 
     best_sse = Decimal("Infinity")
-    best_params = (0.3, 0.1, 0.95)
+    best_params = (0.3, 0.1, MANDATED_FORECASTING_PHI)
     best_fitted: list[Decimal] = []
 
     # Initial state
@@ -326,40 +336,34 @@ def fit_gardner_mckenzie(
 
     for a in alphas:
         for b in betas:
-            for p in phis:
-                alpha_dec = Decimal(str(a))
-                beta_dec = Decimal(str(b))
-                phi_dec = Decimal(str(p))
+            alpha_dec = Decimal(str(a))
+            beta_dec = Decimal(str(b))
 
-                l_curr = l0
-                b_curr = b0
-                sse = Decimal("0")
-                fitted: list[Decimal] = [series[0]]
+            l_curr = l0
+            b_curr = b0
+            sse = Decimal("0")
+            fitted: list[Decimal] = [series[0]]
 
-                for t in range(1, n):
-                    # One-step ahead forecast
-                    y_pred = max(Decimal("0"), l_curr + phi_dec * b_curr)
-                    fitted.append(y_pred)
-                    err = series[t] - y_pred
-                    sse += err * err
+            for t in range(1, n):
+                # One-step ahead forecast
+                y_pred = max(Decimal("0"), l_curr + phi_dec * b_curr)
+                fitted.append(y_pred)
+                err = series[t] - y_pred
+                sse += err * err
 
-                    # Update equations with divergence clamping
-                    y_t = series[t]
-                    l_next = alpha_dec * y_t + (Decimal("1") - alpha_dec) * (
-                        l_curr + phi_dec * b_curr
-                    )
-                    b_next = (
-                        beta_dec * (l_next - l_curr) + (Decimal("1") - beta_dec) * phi_dec * b_curr
-                    )
+                # Update equations with divergence clamping
+                y_t = series[t]
+                l_next = alpha_dec * y_t + (Decimal("1") - alpha_dec) * (l_curr + phi_dec * b_curr)
+                b_next = beta_dec * (l_next - l_curr) + (Decimal("1") - beta_dec) * phi_dec * b_curr
 
-                    # Prevent explosive values
-                    l_curr = max(Decimal("0"), min(l_next, Decimal("1e12")))
-                    b_curr = max(Decimal("-1e10"), min(b_next, Decimal("1e10")))
+                # Prevent explosive values
+                l_curr = max(Decimal("0"), min(l_next, Decimal("1e12")))
+                b_curr = max(Decimal("-1e10"), min(b_next, Decimal("1e10")))
 
-                if sse < best_sse:
-                    best_sse = sse
-                    best_params = (a, b, p)
-                    best_fitted = fitted
+            if sse < best_sse:
+                best_sse = sse
+                best_params = (a, b, MANDATED_FORECASTING_PHI)
+                best_fitted = fitted
 
     opt_a, opt_b, opt_p = best_params
 
@@ -420,7 +424,9 @@ def run_forecasting_engine(
     horizon_days: int = 30,
     cost_basis: str = "EFFECTIVE",
     currency: str = "USD",
-    phi_fixed: float | None = 0.95,
+    phi: float = MANDATED_FORECASTING_PHI,
+    *,
+    phi_fixed: float | None = None,
 ) -> ForecastResult:
     """Execute complete FinOps forecasting pipeline:
 
@@ -429,12 +435,20 @@ def run_forecasting_engine(
     3. Gating checks (N < 3 days -> Insufficient, 3..13 days -> Linear,
        >= 14 days -> Full tournament).
     4. 7-day STL seasonal decomposition (SCN-P07-028).
-    5. Gardner-McKenzie damped trend fitting (SCN-P07-027 with phi=0.95).
+    5. Gardner-McKenzie damped trend fitting (SCN-P07-027 with strictly enforced baseline phi=0.95).
     6. Rolling-origin cross-validation tournament (SCN-P07-029).
     7. 15% Minimum improvement decision rule over Naive.
     8. Empirical statistical prediction intervals (80% and 95%).
     9. End-of-month projected burn-rate calculation.
     """
+    effective_phi = phi if phi_fixed is None else phi_fixed
+    if effective_phi != MANDATED_FORECASTING_PHI:
+        raise ValueError(
+            f"Invalid damping parameter phi={effective_phi}. "
+            "The financial architecture strictly mandates the approved baseline "
+            f"phi = {MANDATED_FORECASTING_PHI}."
+        )
+
     now_str = datetime.datetime.now(datetime.UTC).isoformat()
 
     # Step 1: Interpolate missing dates
@@ -482,7 +496,8 @@ def run_forecasting_engine(
         "currency": currency,
         "period_start": period_start,
         "period_end": period_end,
-        "phi_requested": phi_fixed,
+        "phi_enforced": MANDATED_FORECASTING_PHI,
+        "phi_requested": effective_phi,
     }
 
     # Step 3: Gating checks
@@ -561,8 +576,8 @@ def run_forecasting_engine(
     test_actuals = values[origin : origin + test_horizon]
     test_day_indices = [dates[i].weekday() for i in range(origin, min(n, origin + test_horizon))]
 
-    # Model A: Gardner-McKenzie + STL (damped trend with phi_fixed)
-    gm_params, _ = fit_gardner_mckenzie(train_series, phi_fixed=phi_fixed)
+    # Model A: Gardner-McKenzie + STL (damped trend with strictly enforced baseline phi=0.95)
+    gm_params, _ = fit_gardner_mckenzie(train_series, phi=MANDATED_FORECASTING_PHI)
     gm_adj_pred = forecast_gardner_mckenzie(gm_params, len(test_actuals))
     gm_preds: list[Decimal] = []
     for idx, adj_p in enumerate(gm_adj_pred):
@@ -593,7 +608,7 @@ def run_forecasting_engine(
         selected_mase = mase_naive
 
     # Step 8: Full forward projection using winning model
-    full_gm_params, _ = fit_gardner_mckenzie(seasonally_adj, phi_fixed=phi_fixed)
+    full_gm_params, _ = fit_gardner_mckenzie(seasonally_adj, phi=MANDATED_FORECASTING_PHI)
     forward_adj = forecast_gardner_mckenzie(full_gm_params, horizon_days)
 
     # Compute empirical residual standard deviation for prediction intervals
@@ -722,7 +737,7 @@ def rolling_origin_backtest(
     min_train: int = 14,
     horizon: int = 7,
     step: int = 7,
-    phi: float = 0.95,
+    phi: float = MANDATED_FORECASTING_PHI,
     cost_basis: str = "EFFECTIVE",
     currency: str = "USD",
 ) -> BacktestReport:
@@ -732,8 +747,15 @@ def rolling_origin_backtest(
     1. Zero Future Data Leakage: Training window strictly uses values[:origin].
     2. Chronological progression: origins step forward chronologically.
     3. Evaluates out-of-sample WAPE, MASE, MAE, RMSE, and Mean Bias (Never MAPE).
-    4. Evaluates Gardner-McKenzie with fixed phi (default 0.95).
+    4. Evaluates Gardner-McKenzie with strictly enforced baseline phi = 0.95.
     """
+    if phi != MANDATED_FORECASTING_PHI:
+        raise ValueError(
+            f"Invalid damping parameter phi={phi}. "
+            "The financial architecture strictly mandates the approved baseline "
+            f"phi = {MANDATED_FORECASTING_PHI}."
+        )
+
     now_str = datetime.datetime.now(datetime.UTC).isoformat()
     contiguous = interpolate_missing_dates(spend_records=spend_series)
     n = len(contiguous)
@@ -786,7 +808,7 @@ def rolling_origin_backtest(
         eval_day_indices = [d.weekday() for d in eval_dates]
 
         # Fit model on training slice only
-        gm_params, _ = fit_gardner_mckenzie(train_adj, phi_fixed=phi)
+        gm_params, _ = fit_gardner_mckenzie(train_adj, phi=MANDATED_FORECASTING_PHI)
         raw_preds = forecast_gardner_mckenzie(gm_params, horizon)
 
         # Add seasonal adjustment
@@ -853,3 +875,7 @@ def rolling_origin_backtest(
             f"Average WAPE={avg_wape:.1f}%, MASE={avg_mase:.3f}, bias={cum_bias:+.4f} {currency}."
         ),
     )
+
+
+# Alias for backward compatibility
+generate_cost_forecast = run_forecasting_engine

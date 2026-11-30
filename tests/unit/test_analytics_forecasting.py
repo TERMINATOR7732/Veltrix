@@ -16,7 +16,10 @@ from __future__ import annotations
 import datetime
 from decimal import Decimal
 
+import pytest
+
 from veltrix_daemon.analytics.forecasting import (
+    MANDATED_FORECASTING_PHI,
     ForecastStatus,
     ModelName,
     compute_mase,
@@ -24,6 +27,7 @@ from veltrix_daemon.analytics.forecasting import (
     fit_gardner_mckenzie,
     forecast_gardner_mckenzie,
     interpolate_missing_dates,
+    rolling_origin_backtest,
     run_forecasting_engine,
     sanitize_and_clamp_series,
 )
@@ -230,3 +234,51 @@ def test_forecast_result_actual_history_separation() -> None:
     assert len(res.daily_forecasts) == 14
     # Ensure historical point dates precede forecast dates
     assert res.actual_history[-1].date < res.daily_forecasts[0].date
+
+
+def test_forecasting_baseline_phi_strictly_enforced_0_95() -> None:
+    """Verify that fit_gardner_mckenzie strictly uses phi=0.95 with no grid search drift."""
+    series = [Decimal(str(100 + i * 5)) for i in range(25)]
+    params, _ = fit_gardner_mckenzie(series)
+    assert params.phi == 0.95
+    assert params.phi == MANDATED_FORECASTING_PHI
+
+
+def test_forecasting_rejects_phi_overrides() -> None:
+    """Verify that any attempt to override phi != 0.95 raises ValueError."""
+    series = [Decimal(str(100 + i * 5)) for i in range(25)]
+    with pytest.raises(ValueError, match=r"strictly mandates the approved baseline phi = 0\.95"):
+        fit_gardner_mckenzie(series, phi=0.90)
+
+    with pytest.raises(ValueError, match=r"strictly mandates the approved baseline phi = 0\.95"):
+        fit_gardner_mckenzie(series, phi=0.85)
+
+    with pytest.raises(ValueError, match=r"strictly mandates the approved baseline phi = 0\.95"):
+        fit_gardner_mckenzie(series, phi_fixed=0.98)
+
+
+def test_run_forecasting_engine_rejects_phi_override() -> None:
+    """Verify that run_forecasting_engine rejects phi override."""
+    base_date = datetime.date(2026, 10, 1)
+    series = [(base_date + datetime.timedelta(days=i), Decimal("100.000000")) for i in range(20)]
+    with pytest.raises(ValueError, match=r"strictly mandates the approved baseline phi = 0\.95"):
+        run_forecasting_engine(
+            organization_id="org_test",
+            spend_series=series,
+            phi=0.80,
+        )
+
+    with pytest.raises(ValueError, match=r"strictly mandates the approved baseline phi = 0\.95"):
+        run_forecasting_engine(
+            organization_id="org_test",
+            spend_series=series,
+            phi_fixed=0.90,
+        )
+
+
+def test_rolling_origin_backtest_rejects_phi_override() -> None:
+    """Verify that rolling_origin_backtest rejects phi override."""
+    base_date = datetime.date(2026, 10, 1)
+    series = [(base_date + datetime.timedelta(days=i), Decimal("100.000000")) for i in range(25)]
+    with pytest.raises(ValueError, match=r"strictly mandates the approved baseline phi = 0\.95"):
+        rolling_origin_backtest(series, phi=0.88)

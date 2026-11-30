@@ -1,0 +1,39 @@
+# Enforce LF line endings everywhere across all platforms.
+# Ruff format requires line-ending = "lf" and CI must observe deterministic
+# LF line endings regardless of host operating system or core.autocrlf.
+* text=auto eol=lf
+
+# Explicit text files
+*.py text eol=lf
+*.json text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf
+*.md text eol=lf
+*.ts text eol=lf
+*.tsx text eol=lf
+*.js text eol=lf
+*.jsx text eol=lf
+*.html text eol=lf
+*.css text eol=lf
+*.toml text eol=lf
+*.lock text eol=lf
+*.sql text eol=lf
+*.sh text eol=lf
+*.ps1 text eol=lf
+
+# Binary files
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.ico binary
+*.whl binary
+*.tar.gz binary
+*.zip binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.eot binary
+*.parquet binary
+*.duckdb binary
+*.db binary
+*.sqlite binary

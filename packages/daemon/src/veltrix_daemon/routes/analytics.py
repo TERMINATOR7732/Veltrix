@@ -875,8 +875,18 @@ def generate_forecast(
     horizon_days: Annotated[int, Query(description="Forecast horizon in days", ge=1, le=90)] = 30,
     cost_basis: Annotated[str, Query(description="Cost basis (EFFECTIVE or BILLED)")] = "EFFECTIVE",
     currency: Annotated[str, Query(description="Billing currency")] = "USD",
-    phi: Annotated[float, Query(description="Damping parameter phi (0.80..0.98)")] = 0.95,
+    phi: Annotated[
+        float, Query(description="Damping parameter phi (mandated baseline: 0.95)")
+    ] = 0.95,
 ) -> ForecastResult:
+    if phi != 0.95:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"Invalid damping parameter phi={phi}. "
+                "The financial architecture strictly mandates phi = 0.95."
+            ),
+        )
     try:
         return service.generate_cost_forecast(
             organization_id=context.organization_id,
@@ -890,6 +900,8 @@ def generate_forecast(
         )
     except (AuthorizationError, AccessDeniedError) as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
 @router.post(
@@ -911,9 +923,19 @@ def generate_forecast_org(
     horizon_days: Annotated[int, Query(description="Forecast horizon in days", ge=1, le=90)] = 30,
     cost_basis: Annotated[str, Query(description="Cost basis (EFFECTIVE or BILLED)")] = "EFFECTIVE",
     currency: Annotated[str, Query(description="Billing currency")] = "USD",
-    phi: Annotated[float, Query(description="Damping parameter phi (0.80..0.98)")] = 0.95,
+    phi: Annotated[
+        float, Query(description="Damping parameter phi (mandated baseline: 0.95)")
+    ] = 0.95,
 ) -> ForecastResult:
     _verify_org_match(organization_id, context)
+    if phi != 0.95:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"Invalid damping parameter phi={phi}. "
+                "The financial architecture strictly mandates phi = 0.95."
+            ),
+        )
     try:
         return service.generate_cost_forecast(
             organization_id=organization_id,
@@ -927,6 +949,8 @@ def generate_forecast_org(
         )
     except (AuthorizationError, AccessDeniedError) as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
 @router.post(
@@ -949,8 +973,18 @@ def backtest_forecast(
     step: Annotated[int, Query(description="Rolling origin step size", ge=1, le=14)] = 7,
     cost_basis: Annotated[str, Query(description="Cost basis (EFFECTIVE or BILLED)")] = "EFFECTIVE",
     currency: Annotated[str, Query(description="Billing currency")] = "USD",
-    phi: Annotated[float, Query(description="Damping parameter phi (0.80..0.98)")] = 0.95,
+    phi: Annotated[
+        float, Query(description="Damping parameter phi (mandated baseline: 0.95)")
+    ] = 0.95,
 ) -> BacktestReport:
+    if phi != 0.95:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"Invalid damping parameter phi={phi}. "
+                "The financial architecture strictly mandates phi = 0.95."
+            ),
+        )
     try:
         return service.run_forecast_backtest(
             organization_id=context.organization_id,
@@ -966,6 +1000,8 @@ def backtest_forecast(
         )
     except (AuthorizationError, AccessDeniedError) as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
 @router.post(
@@ -989,9 +1025,19 @@ def backtest_forecast_org(
     step: Annotated[int, Query(description="Rolling origin step size", ge=1, le=14)] = 7,
     cost_basis: Annotated[str, Query(description="Cost basis (EFFECTIVE or BILLED)")] = "EFFECTIVE",
     currency: Annotated[str, Query(description="Billing currency")] = "USD",
-    phi: Annotated[float, Query(description="Damping parameter phi (0.80..0.98)")] = 0.95,
+    phi: Annotated[
+        float, Query(description="Damping parameter phi (mandated baseline: 0.95)")
+    ] = 0.95,
 ) -> BacktestReport:
     _verify_org_match(organization_id, context)
+    if phi != 0.95:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"Invalid damping parameter phi={phi}. "
+                "The financial architecture strictly mandates phi = 0.95."
+            ),
+        )
     try:
         return service.run_forecast_backtest(
             organization_id=organization_id,
@@ -1007,6 +1053,8 @@ def backtest_forecast_org(
         )
     except (AuthorizationError, AccessDeniedError) as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
 # --- 8. Financial KPIs & Unit Economics (WP-06.6) ---

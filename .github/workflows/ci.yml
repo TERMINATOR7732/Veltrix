@@ -69,17 +69,22 @@ jobs:
         run: |
           mypy packages/daemon/src scripts/build_distribution.py scripts/verify_cross_platform_dist.py tests/unit/test_packaging_distribution.py tests/unit/test_release_candidate_qualification.py tests/unit/test_rc02_remediation.py tests/unit/test_rc03_ci_workflows.py | tee "${RUNNER_TEMP}/ci-reports/mypy.txt"
 
-      - name: Run backend Pytest suite
-        shell: bash
-        run: |
-          pytest -o pythonpath=. -rs --junitxml="${RUNNER_TEMP}/ci-reports/backend-junit.xml" | tee "${RUNNER_TEMP}/ci-reports/pytest-summary.txt"
-
       - name: Run frontend Vitest suite and production Vite build
         shell: bash
         working-directory: packages/frontend
         run: |
           npm test
           npm run build
+
+      - name: Generate synthetic dataset library
+        shell: bash
+        run: |
+          python scripts/generate_synthetic_datasets.py
+
+      - name: Run backend Pytest suite
+        shell: bash
+        run: |
+          pytest -o pythonpath=. -rs --junitxml="${RUNNER_TEMP}/ci-reports/backend-junit.xml" | tee "${RUNNER_TEMP}/ci-reports/pytest-summary.txt"
 
       - name: Build reproducible wheel and sdist (Builds A & B)
         shell: bash
@@ -184,6 +189,10 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
           npm --prefix packages/frontend ci
+
+      - name: Generate synthetic dataset library
+        run: |
+          python scripts/generate_synthetic_datasets.py
 
       - name: Build frontend SPA and run core Python/Frontend verification
         run: |

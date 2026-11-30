@@ -1049,6 +1049,11 @@ class AnalyticsService:
         context: TenantContext | InternalWorkerContext | None = None,
     ) -> ForecastResult:
         """Execute quantitative cost forecasting with model tournament and prediction intervals."""
+        if phi != 0.95:
+            raise ValueError(
+                f"Invalid damping parameter phi={phi}. "
+                "The financial architecture strictly mandates the approved baseline phi = 0.95."
+            )
         enforce_analytics_authorization(
             organization_id=organization_id,
             required_permission=Permission.COSTS_READ,
@@ -1072,7 +1077,7 @@ class AnalyticsService:
             horizon_days=horizon_days,
             cost_basis=cost_basis,
             currency=currency,
-            phi_fixed=phi,
+            phi=phi,
         )
 
         if self.db is not None:
@@ -1122,6 +1127,11 @@ class AnalyticsService:
         context: TenantContext | InternalWorkerContext | None = None,
     ) -> BacktestReport:
         """Execute chronological rolling-origin backtesting over historical spend series."""
+        if phi != 0.95:
+            raise ValueError(
+                f"Invalid damping parameter phi={phi}. "
+                "The financial architecture strictly mandates the approved baseline phi = 0.95."
+            )
         enforce_analytics_authorization(
             organization_id=organization_id,
             required_permission=Permission.COSTS_READ,
