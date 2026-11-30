@@ -83,7 +83,7 @@ const navSections: { title: string; items: NavItem[] }[] = [
 ];
 
 export const AppShell: React.FC = () => {
-  const { activeOrg, organizations, setActiveOrg, user } = useAuthStore();
+  const { activeOrg, organizations, setActiveOrg, user, isDemoMode } = useAuthStore();
   const [isOrgDropdownOpen, setIsOrgDropdownOpen] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isTourOpen, setIsTourOpen] = useState(false);
@@ -197,13 +197,23 @@ export const AppShell: React.FC = () => {
           </button>
 
           {/* Appliance Status Indicator */}
-          <div
-            className="flex items-center gap-1.5 px-2 py-0.5 rounded bg-emerald-950/40 border border-emerald-800/40 text-emerald-400"
-            title="Local daemon healthy and connected"
-          >
-            <Activity className="w-3.5 h-3.5 animate-pulse" aria-hidden="true" />
-            <span className="hidden md:inline font-medium">Local Daemon: Connected</span>
-          </div>
+          {isDemoMode ? (
+            <div
+              className="flex items-center gap-1.5 px-2 py-0.5 rounded bg-cyan-950/60 border border-cyan-700/60 text-cyan-300"
+              title="Static Demo Preview active - running on GitHub Pages without local daemon"
+            >
+              <Compass className="w-3.5 h-3.5 text-cyan-400" aria-hidden="true" />
+              <span className="hidden md:inline font-medium">Demo Preview Mode</span>
+            </div>
+          ) : (
+            <div
+              className="flex items-center gap-1.5 px-2 py-0.5 rounded bg-emerald-950/40 border border-emerald-800/40 text-emerald-400"
+              title="Local daemon healthy and connected"
+            >
+              <Activity className="w-3.5 h-3.5 animate-pulse" aria-hidden="true" />
+              <span className="hidden md:inline font-medium">Local Daemon: Connected</span>
+            </div>
+          )}
 
           {/* User Profile Pill */}
           <div className="flex items-center gap-2 pl-2 border-l border-border-subtle">
@@ -216,6 +226,41 @@ export const AppShell: React.FC = () => {
           </div>
         </div>
       </header>
+
+      {/* Static Demo Preview Banner */}
+      {isDemoMode && (
+        <aside
+          aria-label="Static demo preview notice"
+          className="bg-cyan-950/90 border-b border-cyan-700/60 text-cyan-200 px-4 py-2.5 text-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 z-30"
+        >
+          <div className="flex items-center gap-2">
+            <Compass className="w-4 h-4 text-cyan-400 shrink-0" aria-hidden="true" />
+            <div>
+              <span className="font-semibold text-cyan-100">Static Demo Preview:</span>{' '}
+              <span>
+                Viewing static frontend showcase on GitHub Pages. Backend features (FOCUS ingestion, live billing, counterfactual simulation) require the local Veltrix daemon.
+              </span>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleStartTour}
+              className="px-2.5 py-1 rounded bg-cyan-900/80 hover:bg-cyan-800/80 text-cyan-100 border border-cyan-600/60 text-xs font-semibold focus-ring transition-colors"
+            >
+              Take Product Tour
+            </button>
+            <a
+              href="https://github.com/TERMINATOR7732/Veltrix"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="px-2.5 py-1 rounded bg-surface-elevated hover:bg-surface-sunken text-text-primary border border-border-subtle text-xs font-medium focus-ring transition-colors"
+            >
+              GitHub Repository
+            </a>
+          </div>
+        </aside>
+      )}
 
       {/* Guided Product Tour Modal Overlay */}
       <ProductTour
@@ -273,7 +318,7 @@ export const AppShell: React.FC = () => {
           <div className="p-3 border-t border-border-subtle text-[11px] text-text-muted flex flex-col gap-1 bg-surface-sunken">
             <div className="flex justify-between items-center">
               <span>Environment:</span>
-              <span className="font-mono text-text-secondary">local-first</span>
+              <span className="font-mono text-text-secondary">{isDemoMode ? 'static-demo' : 'local-first'}</span>
             </div>
             <div className="flex justify-between items-center">
               <span>Budget:</span>

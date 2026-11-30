@@ -1,11 +1,11 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Lock, AlertTriangle } from 'lucide-react';
+import { Lock, AlertTriangle, Compass } from 'lucide-react';
 import { useAuthStore } from '../auth/useAuthStore';
 
 export const Login: React.FC = () => {
   const navigate = useNavigate();
-  const { login } = useAuthStore();
+  const { login, enterDemoMode } = useAuthStore();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -23,6 +23,11 @@ export const Login: React.FC = () => {
     } finally {
       setIsLoading(false);
     }
+  };
+
+  const handleDemoMode = () => {
+    enterDemoMode();
+    navigate('/overview');
   };
 
   return (
@@ -97,6 +102,24 @@ export const Login: React.FC = () => {
               <span>{isLoading ? 'Verifying Session...' : 'Authenticate Operator'}</span>
             </button>
           </form>
+
+          <div className="relative my-4">
+            <div className="absolute inset-0 flex items-center">
+              <div className="w-full border-t border-border-subtle" />
+            </div>
+            <div className="relative flex justify-center text-[10px] uppercase">
+              <span className="bg-surface px-2 text-text-muted font-mono">Or Preview Workstation</span>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleDemoMode}
+            className="w-full py-2.5 px-4 rounded bg-cyan-950/40 hover:bg-cyan-900/50 text-cyan-300 border border-cyan-800/60 font-semibold flex items-center justify-center gap-2 focus-ring transition-colors text-xs"
+          >
+            <Compass className="w-4 h-4 text-cyan-400" />
+            <span>Explore Static Demo Preview (No Backend Required)</span>
+          </button>
         </div>
 
         {/* Legal notice */}

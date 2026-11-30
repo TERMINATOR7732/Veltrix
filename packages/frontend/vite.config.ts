@@ -5,6 +5,7 @@ import path from 'path';
 
 export default defineConfig({
   plugins: [react()],
+  base: process.env.VITE_BASE_PATH || (process.env.GITHUB_PAGES ? '/Veltrix/' : '/'),
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src'),

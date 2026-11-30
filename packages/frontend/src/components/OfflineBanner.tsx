@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { WifiOff, RefreshCw } from 'lucide-react';
 import { api } from '../api/client';
+import { useAuthStore } from '../auth/useAuthStore';
 
 export const OfflineBanner: React.FC = () => {
+  const isDemoMode = useAuthStore((state) => state.isDemoMode);
   const [isOffline, setIsOffline] = useState(!navigator.onLine);
   const [isReconnecting, setIsReconnecting] = useState(false);
 
@@ -45,7 +47,7 @@ export const OfflineBanner: React.FC = () => {
     setIsReconnecting(false);
   };
 
-  if (!isOffline) {
+  if (isDemoMode || !isOffline) {
     return null;
   }
 
