@@ -23,7 +23,7 @@ import { CanonicalResource, OrphanFinding, RightsizingRecommendation } from '../
 export const Optimize: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const { activeOrg } = useAuthStore();
+  const { activeOrg, isDemoMode } = useAuthStore();
   const orgId = activeOrg?.id || '9d69fedf-aef6-4f16-8367-b2768ce0de39';
 
   const anomalyParam = searchParams.get('anomaly');
@@ -93,6 +93,12 @@ export const Optimize: React.FC = () => {
   }, [orgId]);
 
   const handleDryRun = async (rec: RightsizingRecommendation) => {
+    if (isDemoMode) {
+      setDryRunMessage(
+        `Static Demo Preview: Simulated dry-run plan inspected for ${rec.resource_name} (Unverified demo fixture; no local daemon connected and zero cloud resources modified).`
+      );
+      return;
+    }
     try {
       const res = await api.simulation.dryRunAction(orgId, rec);
       setDryRunMessage(
@@ -134,8 +140,11 @@ export const Optimize: React.FC = () => {
               <span className="text-text-muted">·</span>
               <span className="text-xs text-text-secondary">Resource Intelligence & Rightsizing</span>
             </div>
-            <h1 className="text-xl font-bold text-text-primary tracking-tight mt-0.5">
-              Optimization Opportunities
+            <h1 className="text-xl font-bold text-text-primary tracking-tight mt-0.5 flex items-center gap-2">
+              <span>Optimization Opportunities</span>
+              {isDemoMode && (
+                <StatusBadge label="DEMO DATA — UNVERIFIED" variant="warning" size="sm" />
+              )}
             </h1>
           </div>
 
@@ -394,8 +403,20 @@ export const Optimize: React.FC = () => {
                       </td>
                       <td className="px-4 py-2.5 text-center">
                         <StatusBadge
-                          label={res.resource_type === 'VPC_VSI' ? 'Sysdig In-Guest: VERIFIED' : 'Native IBM Cloud'}
-                          variant={res.resource_type === 'VPC_VSI' ? 'verified' : 'neutral'}
+                          label={
+                            isDemoMode
+                              ? 'Demo Fixture (Unverified)'
+                              : res.resource_type === 'VPC_VSI'
+                              ? 'Sysdig In-Guest: VERIFIED'
+                              : 'Native IBM Cloud'
+                          }
+                          variant={
+                            isDemoMode
+                              ? 'warning'
+                              : res.resource_type === 'VPC_VSI'
+                              ? 'verified'
+                              : 'neutral'
+                          }
                           size="sm"
                         />
                       </td>

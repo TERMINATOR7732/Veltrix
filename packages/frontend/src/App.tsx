@@ -27,15 +27,15 @@ const ProtectedAppShell: React.FC = () => {
 };
 
 export const App: React.FC = () => {
-  const { isAuthenticated, restoreSession } = useAuthStore();
+  const { isAuthenticated, isDemoMode, restoreSession } = useAuthStore();
   const restoreAttempted = React.useRef(false);
 
   useEffect(() => {
-    if (!isAuthenticated && !restoreAttempted.current) {
+    if (!isAuthenticated && !isDemoMode && !restoreAttempted.current) {
       restoreAttempted.current = true;
       void restoreSession();
     }
-  }, [isAuthenticated, restoreSession]);
+  }, [isAuthenticated, isDemoMode, restoreSession]);
 
   return (
     <BrowserRouter basename={import.meta.env.BASE_URL}>

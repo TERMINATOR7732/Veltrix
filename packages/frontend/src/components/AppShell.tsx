@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { NavLink, Outlet, useLocation } from 'react-router-dom';
+import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard,
   Search,
@@ -14,6 +14,7 @@ import {
   Menu,
   X,
   Compass,
+  LogOut,
 } from 'lucide-react';
 import { useAuthStore } from '../auth/useAuthStore';
 import { OfflineBanner } from './OfflineBanner';
@@ -83,16 +84,22 @@ const navSections: { title: string; items: NavItem[] }[] = [
 ];
 
 export const AppShell: React.FC = () => {
-  const { activeOrg, organizations, setActiveOrg, user, isDemoMode } = useAuthStore();
+  const { activeOrg, organizations, setActiveOrg, user, isDemoMode, logout } = useAuthStore();
   const [isOrgDropdownOpen, setIsOrgDropdownOpen] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isTourOpen, setIsTourOpen] = useState(false);
   const [tourStepIndex, setTourStepIndex] = useState(0);
   const location = useLocation();
+  const navigate = useNavigate();
 
   const handleStartTour = () => {
     setIsTourOpen(true);
     setTourStepIndex(0);
+  };
+
+  const handleExitSession = () => {
+    logout();
+    navigate('/login');
   };
 
   return (
@@ -215,14 +222,23 @@ export const AppShell: React.FC = () => {
             </div>
           )}
 
-          {/* User Profile Pill */}
+          {/* User Profile Pill & Exit Control */}
           <div className="flex items-center gap-2 pl-2 border-l border-border-subtle">
             <div className="w-6 h-6 rounded-full bg-surface-elevated border border-border-strong flex items-center justify-center text-[10px] font-bold text-text-primary">
               {user?.display_name?.charAt(0) || 'O'}
             </div>
-            <span className="hidden lg:inline text-text-secondary truncate max-w-[120px]">
+            <span className="hidden lg:inline text-text-secondary truncate max-w-[140px]">
               {user?.display_name || 'Operator'}
             </span>
+            <button
+              type="button"
+              onClick={handleExitSession}
+              className="p-1 rounded text-text-muted hover:text-text-primary hover:bg-surface-elevated focus-ring transition-colors"
+              title={isDemoMode ? 'Exit Static Demo Preview' : 'Sign Out'}
+              aria-label={isDemoMode ? 'Exit Static Demo Preview' : 'Sign Out'}
+            >
+              <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
           </div>
         </div>
       </header>
@@ -231,14 +247,15 @@ export const AppShell: React.FC = () => {
       {isDemoMode && (
         <aside
           aria-label="Static demo preview notice"
+          data-testid="static-demo-banner"
           className="bg-cyan-950/90 border-b border-cyan-700/60 text-cyan-200 px-4 py-2.5 text-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 z-30"
         >
           <div className="flex items-center gap-2">
             <Compass className="w-4 h-4 text-cyan-400 shrink-0" aria-hidden="true" />
             <div>
-              <span className="font-semibold text-cyan-100">Static Demo Preview:</span>{' '}
+              <span className="font-semibold text-cyan-100">Static Demo Preview (Deterministic Fictional Fixtures):</span>{' '}
               <span>
-                Viewing static frontend showcase on GitHub Pages. Backend features (FOCUS ingestion, live billing, counterfactual simulation) require the local Veltrix daemon.
+                Exploring read-only frontend showcase with bundled demonstration data. Simulated estimates are not verified realized savings. Live FOCUS ingestion, SCM verification, and Ed25519 signing require the local Veltrix daemon.
               </span>
             </div>
           </div>
@@ -258,6 +275,15 @@ export const AppShell: React.FC = () => {
             >
               GitHub Repository
             </a>
+            <button
+              type="button"
+              onClick={handleExitSession}
+              data-testid="exit-demo-btn"
+              className="px-2.5 py-1 rounded bg-rose-950/60 hover:bg-rose-900/60 text-rose-200 border border-rose-700/60 text-xs font-semibold focus-ring transition-colors inline-flex items-center gap-1"
+            >
+              <LogOut className="w-3 h-3" aria-hidden="true" />
+              <span>Exit Demo Mode</span>
+            </button>
           </div>
         </aside>
       )}

@@ -9,6 +9,11 @@ export const OfflineBanner: React.FC = () => {
   const [isReconnecting, setIsReconnecting] = useState(false);
 
   useEffect(() => {
+    if (isDemoMode) {
+      setIsOffline(false);
+      return;
+    }
+
     const handleOnline = () => {
       checkConnectivity();
     };
@@ -30,9 +35,13 @@ export const OfflineBanner: React.FC = () => {
       window.removeEventListener('offline', handleOffline);
       clearInterval(interval);
     };
-  }, []);
+  }, [isDemoMode]);
 
   const checkConnectivity = async () => {
+    if (isDemoMode) {
+      setIsOffline(false);
+      return;
+    }
     try {
       await api.ingestion.getHealth();
       setIsOffline(false);

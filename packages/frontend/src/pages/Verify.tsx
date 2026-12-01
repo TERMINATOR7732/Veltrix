@@ -26,7 +26,7 @@ import {
 } from '../types';
 
 export const Verify: React.FC = () => {
-  const { activeOrg } = useAuthStore();
+  const { activeOrg, isDemoMode } = useAuthStore();
   const orgId = activeOrg?.id || '9d69fedf-aef6-4f16-8367-b2768ce0de39';
 
   const [activeTab, setActiveTab] = useState<'verification' | 'bridge' | 'ledger'>('verification');
@@ -44,6 +44,7 @@ export const Verify: React.FC = () => {
   const [ledgerError, setLedgerError] = useState<string | null>(null);
   const [auditError, setAuditError] = useState<string | null>(null);
   const [checkpointError, setCheckpointError] = useState<string | null>(null);
+  const [demoBackendNotice, setDemoBackendNotice] = useState<string | null>(null);
 
   const loadBridgeForVerification = async (targetOrgId: string, verificationId: string) => {
     setBridgeError(null);
@@ -127,6 +128,12 @@ export const Verify: React.FC = () => {
   };
 
   const handleReplayAudit = async () => {
+    if (isDemoMode) {
+      setDemoBackendNotice(
+        'Static Demo Preview: Live SHA-256 ledger replay verification requires the local Veltrix daemon and SQLite/PostgreSQL vault. Displayed blocks are synthetic demonstration fixtures.'
+      );
+      return;
+    }
     setIsAuditing(true);
     setAuditError(null);
     try {
@@ -143,6 +150,12 @@ export const Verify: React.FC = () => {
   };
 
   const handleCreateCheckpoint = async () => {
+    if (isDemoMode) {
+      setDemoBackendNotice(
+        'Static Demo Preview: Creating Ed25519 cryptographically signed checkpoints requires the local Veltrix daemon keystore.'
+      );
+      return;
+    }
     setIsCreatingCheckpoint(true);
     setCheckpointError(null);
     try {
@@ -181,8 +194,11 @@ export const Verify: React.FC = () => {
               <span className="text-text-muted">·</span>
               <span className="text-xs text-text-secondary">Scientific Savings Verification & Cryptographic Ledger</span>
             </div>
-            <h1 className="text-xl font-bold text-text-primary tracking-tight mt-0.5">
-              Causal Verification & Cryptographic Ledger
+            <h1 className="text-xl font-bold text-text-primary tracking-tight mt-0.5 flex items-center gap-2">
+              <span>Causal Verification & Cryptographic Ledger</span>
+              {isDemoMode && (
+                <StatusBadge label="DEMO FIXTURES — NOT VERIFIED CASH" variant="warning" size="sm" />
+              )}
             </h1>
           </div>
 
@@ -223,6 +239,21 @@ export const Verify: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {demoBackendNotice && (
+        <div
+          data-testid="verify-demo-backend-notice"
+          className="p-3.5 rounded bg-cyan-950/40 border border-cyan-700/60 text-cyan-200 text-xs flex items-center justify-between"
+        >
+          <div className="flex items-center gap-2">
+            <Info className="w-4 h-4 text-cyan-400 shrink-0" />
+            <span>{demoBackendNotice}</span>
+          </div>
+          <button type="button" onClick={() => setDemoBackendNotice(null)} className="underline hover:text-cyan-100">
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {auditError && (
         <div

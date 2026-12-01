@@ -22,7 +22,7 @@ import { BinPackingPlan, CounterfactualComputeResult } from '../types';
 
 export const Simulate: React.FC = () => {
   const [searchParams] = useSearchParams();
-  const { activeOrg } = useAuthStore();
+  const { activeOrg, isDemoMode } = useAuthStore();
   const orgId = activeOrg?.id || '9d69fedf-aef6-4f16-8367-b2768ce0de39';
 
   const [activeTab, setActiveTab] = useState<'whatif' | 'binpacking' | 'actions'>('whatif');
@@ -32,7 +32,7 @@ export const Simulate: React.FC = () => {
   const initialProposedVcpus = Number(searchParams.get('proposed_vcpus')) || 8;
   const initialRam = Number(searchParams.get('current_ram')) || 64;
   const initialProposedRam = Number(searchParams.get('proposed_ram')) || 32;
-  const initialResource = searchParams.get('resource') || 'res-vsi-us-south-1';
+  const initialResource = searchParams.get('resource') || (isDemoMode ? 'demo-res-vsi-01' : 'res-vsi-us-south-1');
 
   // What-If Parameters
   const [resourceId, setResourceId] = useState(initialResource);
@@ -195,6 +195,12 @@ export const Simulate: React.FC = () => {
   };
 
   const handleRollbackAction = async () => {
+    if (isDemoMode) {
+      setRollbackStatus(
+        'Static Demo Preview: Automated rollback & resource mutex locks require the local Veltrix daemon (no backend connected; read-only demonstration mode).'
+      );
+      return;
+    }
     try {
       const res = await api.simulation.rollbackAction(
         orgId,
@@ -230,8 +236,11 @@ export const Simulate: React.FC = () => {
               <span className="text-text-muted">·</span>
               <span className="text-xs text-text-secondary">Counterfactual Simulation Sandbox</span>
             </div>
-            <h1 className="text-xl font-bold text-text-primary tracking-tight mt-0.5">
-              What-If & Bin-Packing Sandbox
+            <h1 className="text-xl font-bold text-text-primary tracking-tight mt-0.5 flex items-center gap-2">
+              <span>What-If & Bin-Packing Sandbox</span>
+              {isDemoMode && (
+                <StatusBadge label="DEMO SIMULATION — UNVERIFIED" variant="warning" size="sm" />
+              )}
             </h1>
           </div>
 

@@ -22,7 +22,7 @@ import { CostAnomaly, ServiceSpendBreakdown, SpendForecast } from '../types';
 
 export const Investigate: React.FC = () => {
   const navigate = useNavigate();
-  const { activeOrg } = useAuthStore();
+  const { activeOrg, isDemoMode } = useAuthStore();
   const orgId = activeOrg?.id || '9d69fedf-aef6-4f16-8367-b2768ce0de39';
 
   const [activeTab, setActiveTab] = useState<'explorer' | 'anomalies' | 'forecasts'>('explorer');
@@ -183,8 +183,11 @@ export const Investigate: React.FC = () => {
               <span className="text-text-muted">·</span>
               <span className="text-xs text-text-secondary">Root-Cause FinOps Analytics</span>
             </div>
-            <h1 className="text-xl font-bold text-text-primary tracking-tight mt-0.5">
-              Cost & Anomaly Investigation
+            <h1 className="text-xl font-bold text-text-primary tracking-tight mt-0.5 flex items-center gap-2">
+              <span>Cost & Anomaly Investigation</span>
+              {isDemoMode && (
+                <StatusBadge label="DEMO DATA" variant="warning" size="sm" />
+              )}
             </h1>
           </div>
 

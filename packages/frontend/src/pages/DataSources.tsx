@@ -7,7 +7,7 @@ import { formatBytes, formatIsoDate } from '../utils/formatters';
 import { IngestionJob } from '../types';
 
 export const DataSources: React.FC = () => {
-  const { activeOrg } = useAuthStore();
+  const { activeOrg, isDemoMode } = useAuthStore();
   const orgId = activeOrg?.id || '9d69fedf-aef6-4f16-8367-b2768ce0de39';
   const [jobs, setJobs] = useState<IngestionJob[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -35,6 +35,11 @@ export const DataSources: React.FC = () => {
   };
 
   const fetchCloudAccountStatus = async () => {
+    if (isDemoMode) {
+      setCloudAccountStatus('UNCHECKED');
+      setConnectedAccount(null);
+      return;
+    }
     try {
       // Probe the cloud accounts endpoint to get real connection status.
       // A 200 response with accounts present indicates CONNECTED.
@@ -144,14 +149,18 @@ export const DataSources: React.FC = () => {
             </div>
             <StatusBadge
               label={
-                cloudAccountStatus === 'CONNECTED'
+                isDemoMode
+                  ? 'DEMO MODE (LOCAL DAEMON REQUIRED)'
+                  : cloudAccountStatus === 'CONNECTED'
                   ? 'CONNECTED'
                   : cloudAccountStatus === 'ERROR'
                   ? 'UNREACHABLE'
                   : 'NOT CONFIGURED'
               }
               variant={
-                cloudAccountStatus === 'CONNECTED'
+                isDemoMode
+                  ? 'warning'
+                  : cloudAccountStatus === 'CONNECTED'
                   ? 'verified'
                   : cloudAccountStatus === 'ERROR'
                   ? 'danger'
@@ -185,7 +194,7 @@ export const DataSources: React.FC = () => {
             </p>
           </div>
 
-          <div className="pt-3 border-t border-border-subtle flex items-center justify-between">
+          <div className="pt-3 border-t border-border-subtle flex items-center justify-between gap-2">
             <input
               type="file"
               ref={fileInputRef}
@@ -193,15 +202,22 @@ export const DataSources: React.FC = () => {
               onChange={handleFileSelect}
               className="hidden"
             />
-            <button
-              type="button"
-              disabled={isUploading}
-              onClick={() => fileInputRef.current?.click()}
-              className="px-3 py-1.5 rounded bg-semantic-info/15 text-semantic-info border border-semantic-info/30 hover:bg-semantic-info/20 text-xs font-semibold focus-ring transition-colors"
-            >
-              {isUploading ? 'Validating Schema...' : 'Select FOCUS CSV File'}
-            </button>
-            <span className="font-mono text-emerald-400 text-xs">Zero Cloud Mutation</span>
+            {isDemoMode ? (
+              <span className="text-xs text-cyan-300 font-medium flex items-center gap-1.5">
+                <Info className="w-3.5 h-3.5 shrink-0" />
+                <span>CSV ingestion requires running the local Veltrix daemon.</span>
+              </span>
+            ) : (
+              <button
+                type="button"
+                disabled={isUploading}
+                onClick={() => fileInputRef.current?.click()}
+                className="px-3 py-1.5 rounded bg-semantic-info/15 text-semantic-info border border-semantic-info/30 hover:bg-semantic-info/20 text-xs font-semibold focus-ring transition-colors"
+              >
+                {isUploading ? 'Validating Schema...' : 'Select FOCUS CSV File'}
+              </button>
+            )}
+            <span className="font-mono text-emerald-400 text-xs shrink-0">Zero Cloud Mutation</span>
           </div>
         </div>
       </div>

@@ -22,6 +22,24 @@ import {
   SpendForecast,
   UtilizationProfile,
 } from '../types';
+import {
+  computeDemoBinPacking,
+  computeDemoCounterfactual,
+  DEMO_ANOMALIES,
+  DEMO_BRIDGES,
+  DEMO_DAILY_SPEND,
+  DEMO_FORECAST,
+  DEMO_INGESTION_JOBS,
+  DEMO_KPI_SUMMARY,
+  DEMO_LEDGER_EVENTS,
+  DEMO_ORG,
+  DEMO_ORPHANS,
+  DEMO_RECOMMENDATIONS,
+  DEMO_RESOURCES,
+  DEMO_SERVICE_SPEND,
+  DEMO_SESSION,
+  DEMO_VERIFICATIONS,
+} from '../demo/demoFixtures';
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '';
 
@@ -37,6 +55,15 @@ export const apiClient = axios.create({
 // In-memory token storage (never localStorage for raw credentials)
 let currentToken: string | null = null;
 let currentOrgId: string | null = null;
+let demoModeActive = false;
+
+export function setDemoMode(enabled: boolean): void {
+  demoModeActive = enabled;
+}
+
+export function isDemoModeActive(): boolean {
+  return demoModeActive;
+}
 
 export function setApiAuth(token: string | null, orgId?: string | null): void {
   currentToken = token;
@@ -49,8 +76,13 @@ export function getActiveOrgId(): string | null {
   return currentOrgId;
 }
 
-// Interceptor: inject org-id and auth token
+// Interceptor: block backend HTTP traffic in Static Demo Mode, inject org-id and auth token
 apiClient.interceptors.request.use((config) => {
+  if (demoModeActive) {
+    return Promise.reject(
+      new Error('Static Demo Preview Mode: backend API requests are disabled.')
+    );
+  }
   if (currentToken) {
     config.headers.Authorization = `Bearer ${currentToken}`;
   }
@@ -84,6 +116,9 @@ export const api = {
   // Authentication
   auth: {
     login: async (email: string, password: string): Promise<LoginResponse> => {
+      if (demoModeActive) {
+        throw new Error('Operator authentication is disabled in Static Demo Preview Mode.');
+      }
       const res = await apiClient.post<LoginResponse>('/api/v1/auth/login', {
         email,
         password,
@@ -91,9 +126,15 @@ export const api = {
       return res.data;
     },
     logout: async (): Promise<void> => {
+      if (demoModeActive) {
+        return;
+      }
       await apiClient.post('/api/v1/auth/logout');
     },
     getSession: async (): Promise<SessionContext> => {
+      if (demoModeActive) {
+        return { ...DEMO_SESSION };
+      }
       const res = await apiClient.get<SessionContext>('/api/v1/auth/me');
       return res.data;
     },
@@ -102,10 +143,16 @@ export const api = {
   // Organizations
   organizations: {
     list: async (): Promise<Organization[]> => {
+      if (demoModeActive) {
+        return [{ ...DEMO_ORG }];
+      }
       const res = await apiClient.get<Organization[]>('/api/v1/organizations');
       return res.data;
     },
     get: async (orgId: string): Promise<Organization> => {
+      if (demoModeActive) {
+        return { ...DEMO_ORG };
+      }
       const res = await apiClient.get<Organization>(`/api/v1/organizations/${orgId}`);
       return res.data;
     },
@@ -114,6 +161,9 @@ export const api = {
   // Analytics & Financial Intelligence (MS-05 / MS-06)
   analytics: {
     getKPIs: async (orgId: string): Promise<KPISummary> => {
+      if (demoModeActive) {
+        return { ...DEMO_KPI_SUMMARY };
+      }
       const res = await apiClient.get<any>(`/api/v1/organizations/${orgId}/analytics/kpi`);
       const data = res.data;
       // Display-only: backend authoritative values are exact Decimal strings;
@@ -151,6 +201,9 @@ export const api = {
       };
     },
     getDailySpend: async (orgId: string, startDate = '2026-10-01', endDate = '2026-10-31'): Promise<DailySpendPoint[]> => {
+      if (demoModeActive) {
+        return DEMO_DAILY_SPEND.map((item) => ({ ...item }));
+      }
       const res = await apiClient.get<any[]>(
         `/api/v1/organizations/${orgId}/analytics/spend/daily`,
         { params: { start_date: startDate, end_date: endDate } }
@@ -167,6 +220,9 @@ export const api = {
       });
     },
     getServiceSpend: async (orgId: string, startDate = '2026-10-01', endDate = '2026-10-31'): Promise<ServiceSpendBreakdown[]> => {
+      if (demoModeActive) {
+        return DEMO_SERVICE_SPEND.map((item) => ({ ...item }));
+      }
       const res = await apiClient.get<any[]>(
         `/api/v1/organizations/${orgId}/analytics/spend/service`,
         { params: { start_date: startDate, end_date: endDate } }
@@ -186,6 +242,9 @@ export const api = {
       });
     },
     getAnomalies: async (orgId: string): Promise<CostAnomaly[]> => {
+      if (demoModeActive) {
+        return DEMO_ANOMALIES.map((item) => ({ ...item }));
+      }
       const res = await apiClient.get<any[]>(
         `/api/v1/organizations/${orgId}/analytics/anomalies`
       );
@@ -203,6 +262,17 @@ export const api = {
       }));
     },
     getForecast: async (orgId: string, days = 30, startDate = '2026-10-01', endDate = '2026-10-31'): Promise<SpendForecast> => {
+      if (demoModeActive) {
+        return {
+          ...DEMO_FORECAST,
+          forecast_dates: [...DEMO_FORECAST.forecast_dates],
+          point_forecast_micros: [...DEMO_FORECAST.point_forecast_micros],
+          lower_80_micros: [...DEMO_FORECAST.lower_80_micros],
+          upper_80_micros: [...DEMO_FORECAST.upper_80_micros],
+          lower_95_micros: [...DEMO_FORECAST.lower_95_micros],
+          upper_95_micros: [...DEMO_FORECAST.upper_95_micros],
+        };
+      }
       const res = await apiClient.post<any>(
         `/api/v1/organizations/${orgId}/analytics/forecasts/generate`,
         null,
@@ -225,6 +295,9 @@ export const api = {
   // Resources & Rightsizing (MS-07)
   resources: {
     list: async (orgId: string): Promise<CanonicalResource[]> => {
+      if (demoModeActive) {
+        return DEMO_RESOURCES.map((r) => ({ ...r, tags: { ...r.tags } }));
+      }
       const res = await apiClient.get<any[]>(
         `/api/v1/organizations/${orgId}/resources`
       );
@@ -242,12 +315,26 @@ export const api = {
       }));
     },
     getProfile: async (resourceId: string): Promise<UtilizationProfile> => {
+      if (demoModeActive) {
+        return {
+          resource_id: resourceId,
+          cpu_p99: 0.42,
+          cpu_peak: 0.48,
+          cpu_median: 0.28,
+          memory_working_set_gib: 24.5,
+          memory_telemetry_verified: false,
+          is_bursty: false,
+        };
+      }
       const res = await apiClient.get<UtilizationProfile>(
         `/api/v1/resources/${resourceId}/profile`
       );
       return res.data;
     },
     getOrphans: async (orgId: string): Promise<OrphanFinding[]> => {
+      if (demoModeActive) {
+        return DEMO_ORPHANS.map((o) => ({ ...o }));
+      }
       const res = await apiClient.get<any[]>(
         `/api/v1/organizations/${orgId}/resources/orphans`
       );
@@ -262,6 +349,10 @@ export const api = {
       }));
     },
     getRightsizing: async (orgId: string, resourceId: string): Promise<RightsizingRecommendation> => {
+      if (demoModeActive) {
+        const match = DEMO_RECOMMENDATIONS.find((r) => r.resource_id === resourceId) || DEMO_RECOMMENDATIONS[0];
+        return { ...match };
+      }
       const res = await apiClient.get<any>(
         `/api/v1/organizations/${orgId}/resources/${resourceId}/rightsizing`
       );
@@ -285,6 +376,9 @@ export const api = {
       };
     },
     getRecommendations: async (orgId: string): Promise<RightsizingRecommendation[]> => {
+      if (demoModeActive) {
+        return DEMO_RECOMMENDATIONS.map((r) => ({ ...r }));
+      }
       // Query rightsizing for known resources or empty
       try {
         const resources = await api.resources.list(orgId);
@@ -306,6 +400,18 @@ export const api = {
       orgId: string,
       payload: { name: string; scenario_type: string; target_resource_ids: string[]; parameters?: Record<string, unknown> }
     ): Promise<SimulationScenario> => {
+      if (demoModeActive) {
+        return {
+          id: 'demo-scen-001',
+          organization_id: DEMO_ORG.id,
+          name: `${payload.name} [DEMO]`,
+          scenario_type: payload.scenario_type,
+          target_resource_ids: payload.target_resource_ids,
+          parameters: payload.parameters || {},
+          created_at: '2026-10-14T12:00:00Z',
+          evidence_sha256: 'demo0000scenario000000000000000000000000000000000000000000000000',
+        };
+      }
       const res = await apiClient.post<SimulationScenario>(
         `/api/v1/organizations/${orgId}/simulations/scenarios`,
         payload
@@ -316,6 +422,9 @@ export const api = {
       orgId: string,
       payload: Record<string, unknown>
     ): Promise<CounterfactualComputeResult> => {
+      if (demoModeActive) {
+        return computeDemoCounterfactual(payload);
+      }
       interface BackendCounterfactualResult {
         scenario_code?: string;
         resource_id?: string;
@@ -385,6 +494,9 @@ export const api = {
       orgId: string,
       payload: Record<string, unknown>
     ): Promise<BinPackingPlan> => {
+      if (demoModeActive) {
+        return computeDemoBinPacking(payload);
+      }
       interface BackendBinPackingPlan {
         cluster_id?: string;
         initial_nodes_count?: number;
@@ -422,6 +534,13 @@ export const api = {
       orgId: string,
       recommendation: RightsizingRecommendation
     ): Promise<{ action_id: string; dry_run: boolean; plan: string }> => {
+      if (demoModeActive) {
+        return {
+          action_id: `demo-dryrun-${recommendation.recommendation_id}`,
+          dry_run: true,
+          plan: `Static Demo Preview plan for ${recommendation.resource_name} (no backend connected; zero cloud resources modified)`,
+        };
+      }
       const res = await apiClient.post<{ action_id: string; dry_run: boolean; plan: string }>(
         `/api/v1/organizations/${orgId}/optimizer/actions/dry-run`,
         { recommendation }
@@ -433,6 +552,9 @@ export const api = {
       actionId: string,
       anomalyReason: string
     ): Promise<{ action_id: string; status: string }> => {
+      if (demoModeActive) {
+        throw new Error('Live rollback execution and concurrency mutex guards require the local Veltrix daemon.');
+      }
       const res = await apiClient.post<{ action_id: string; status: string }>(
         `/api/v1/organizations/${orgId}/optimizer/actions/${actionId}/rollback`,
         { anomaly_reason: anomalyReason }
@@ -447,6 +569,9 @@ export const api = {
       orgId: string,
       payload: { recommendation_id: string; resource_id: string; observation_start_utc: string }
     ): Promise<{ baseline_id: string; status: string }> => {
+      if (demoModeActive) {
+        throw new Error('Creating persistent verification baselines requires the local Veltrix daemon.');
+      }
       const res = await apiClient.post<{ baseline_id: string; status: string }>(
         `/api/v1/organizations/${orgId}/savings/baselines`,
         payload
@@ -458,6 +583,9 @@ export const api = {
       baselineId: string,
       payload: { frozen_configuration_hash: string }
     ): Promise<{ baseline_id: string; baseline_version_id: string; status: string }> => {
+      if (demoModeActive) {
+        throw new Error('Freezing verification baselines requires the local Veltrix daemon.');
+      }
       const res = await apiClient.post<{ baseline_id: string; baseline_version_id: string; status: string }>(
         `/api/v1/organizations/${orgId}/savings/baselines/${baselineId}/freeze`,
         payload
@@ -468,6 +596,9 @@ export const api = {
       orgId: string,
       payload: Record<string, unknown>
     ): Promise<SavingsVerification> => {
+      if (demoModeActive) {
+        throw new Error('Executing causal SCM verification requires the local Veltrix daemon.');
+      }
       const res = await apiClient.post<SavingsVerification>(
         `/api/v1/organizations/${orgId}/savings/verifications`,
         payload
@@ -475,6 +606,9 @@ export const api = {
       return res.data;
     },
     listVerifications: async (orgId: string): Promise<SavingsVerification[]> => {
+      if (demoModeActive) {
+        return DEMO_VERIFICATIONS.map((v) => ({ ...v }));
+      }
       const res = await apiClient.get<any[]>(
         `/api/v1/organizations/${orgId}/savings/verifications`
       );
@@ -501,6 +635,10 @@ export const api = {
       }));
     },
     getVerification: async (orgId: string, verificationId: string): Promise<SavingsVerification> => {
+      if (demoModeActive) {
+        const match = DEMO_VERIFICATIONS.find((v) => v.id === verificationId) || DEMO_VERIFICATIONS[0];
+        return { ...match };
+      }
       const res = await apiClient.get<any>(
         `/api/v1/organizations/${orgId}/savings/verifications/${verificationId}`
       );
@@ -515,12 +653,19 @@ export const api = {
       };
     },
     getBridge: async (orgId: string, verificationId: string): Promise<FinancialBridge> => {
+      if (demoModeActive) {
+        const match = DEMO_BRIDGES[verificationId] || DEMO_BRIDGES['demo-verif-001'];
+        return { ...match };
+      }
       const res = await apiClient.get<FinancialBridge>(
         `/api/v1/organizations/${orgId}/savings/verifications/${verificationId}/bridge`
       );
       return res.data;
     },
     listLedgerEvents: async (orgId: string): Promise<LedgerEvent[]> => {
+      if (demoModeActive) {
+        return DEMO_LEDGER_EVENTS.map((evt) => ({ ...evt }));
+      }
       const res = await apiClient.get<LedgerEvent[]>(
         `/api/v1/organizations/${orgId}/savings/ledger/events`
       );
@@ -530,12 +675,18 @@ export const api = {
       }));
     },
     verifyLedger: async (orgId: string): Promise<LedgerReplayAuditResult> => {
+      if (demoModeActive) {
+        throw new Error('Live cryptographic ledger replay verification requires the local Veltrix daemon.');
+      }
       const res = await apiClient.post<LedgerReplayAuditResult>(
         `/api/v1/organizations/${orgId}/savings/ledger/verify`
       );
       return res.data;
     },
     createCheckpoint: async (orgId: string): Promise<LedgerCheckpoint> => {
+      if (demoModeActive) {
+        throw new Error('Ed25519 checkpoint signing requires the local Veltrix daemon keystore.');
+      }
       const res = await apiClient.post<LedgerCheckpoint>(
         `/api/v1/organizations/${orgId}/savings/ledger/checkpoints`
       );
@@ -546,6 +697,9 @@ export const api = {
   // Data Ingestion & System Health
   ingestion: {
     listJobs: async (orgId?: string): Promise<IngestionJob[]> => {
+      if (demoModeActive) {
+        return DEMO_INGESTION_JOBS.map((job) => ({ ...job }));
+      }
       const activeOrg = orgId || getActiveOrgId();
       const res = await apiClient.get<any[]>(`/api/v1/organizations/${activeOrg}/ingest/jobs`);
       return (res.data || []).map((job) => ({
@@ -561,6 +715,9 @@ export const api = {
       }));
     },
     uploadFile: async (file: File, orgId?: string): Promise<IngestionJob> => {
+      if (demoModeActive) {
+        throw new Error('FOCUS 1.2 file ingestion into DuckDB requires the local Veltrix daemon.');
+      }
       const activeOrg = orgId || getActiveOrgId();
       const formData = new FormData();
       formData.append('file', file);
@@ -585,6 +742,9 @@ export const api = {
       };
     },
     getHealth: async (): Promise<{ status: string; is_alive: boolean; is_ready: boolean }> => {
+      if (demoModeActive) {
+        return { status: 'demo-preview', is_alive: false, is_ready: false };
+      }
       const res = await apiClient.get<{ status: string; is_alive: boolean; is_ready: boolean }>('/healthz');
       return res.data;
     },
@@ -593,6 +753,9 @@ export const api = {
   // Cloud Sources (MS-04)
   sources: {
     listAccounts: async (orgId: string): Promise<any[]> => {
+      if (demoModeActive) {
+        return [];
+      }
       const res = await apiClient.get<any[]>(`/api/v1/organizations/${orgId}/sources`);
       return res.data;
     },

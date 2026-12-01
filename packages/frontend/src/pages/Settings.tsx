@@ -1,10 +1,12 @@
 import React, { useState } from 'react';
-import { Settings as SettingsIcon, Shield, Server, FileCheck, CheckCircle, RefreshCw, Activity } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { Settings as SettingsIcon, Shield, Server, FileCheck, CheckCircle, RefreshCw, Activity, LogOut } from 'lucide-react';
 import { StatusBadge } from '../components/StatusBadge';
 import { useAuthStore } from '../auth/useAuthStore';
 
 export const Settings: React.FC = () => {
-  const { activeOrg, user, setActiveOrg } = useAuthStore();
+  const navigate = useNavigate();
+  const { activeOrg, user, setActiveOrg, isDemoMode, logout } = useAuthStore();
   const [logLevel, setLogLevel] = useState('INFO');
   const [isCheckingHealth, setIsCheckingHealth] = useState(false);
   const [healthStatus, setHealthStatus] = useState<string | null>(null);
@@ -19,12 +21,23 @@ export const Settings: React.FC = () => {
   };
 
   const handleRunDiagnostics = () => {
+    if (isDemoMode) {
+      setHealthStatus(
+        'Static Demo Preview Active: Running as a static frontend on GitHub Pages with bundled demo fixtures. Local SQLite, DuckDB lakehouse, and Ed25519 keystore are available when self-hosting the local Python daemon.'
+      );
+      return;
+    }
     setIsCheckingHealth(true);
     setTimeout(() => {
       setIsCheckingHealth(false);
       setHealthStatus('All system diagnostics passed: Local SQLite connected (0.8ms), DuckDB OLAP engine responsive (1.4ms), Ed25519 cryptographic keystore verified.');
       setTimeout(() => setHealthStatus(null), 6000);
     }, 800);
+  };
+
+  const handleExitDemo = () => {
+    logout();
+    navigate('/login');
   };
 
   return (
@@ -37,15 +50,27 @@ export const Settings: React.FC = () => {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={handleRunDiagnostics}
-          disabled={isCheckingHealth}
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-surface-elevated hover:bg-surface-sunken border border-border-subtle text-text-primary text-xs font-medium focus-ring transition-colors self-start sm:self-auto"
-        >
-          <Activity className={`w-3.5 h-3.5 text-emerald-400 ${isCheckingHealth ? 'animate-pulse' : ''}`} />
-          <span>{isCheckingHealth ? 'Diagnosing Runtime...' : 'Run Diagnostics'}</span>
-        </button>
+        <div className="flex items-center gap-2 self-start sm:self-auto">
+          {isDemoMode && (
+            <button
+              type="button"
+              onClick={handleExitDemo}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-rose-950/60 hover:bg-rose-900/60 border border-rose-700/60 text-rose-200 text-xs font-semibold focus-ring transition-colors"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>Exit Demo Mode</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handleRunDiagnostics}
+            disabled={isCheckingHealth}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-surface-elevated hover:bg-surface-sunken border border-border-subtle text-text-primary text-xs font-medium focus-ring transition-colors"
+          >
+            <Activity className={`w-3.5 h-3.5 text-emerald-400 ${isCheckingHealth ? 'animate-pulse' : ''}`} />
+            <span>{isCheckingHealth ? 'Diagnosing Runtime...' : 'Run Diagnostics'}</span>
+          </button>
+        </div>
       </div>
 
       {healthStatus && (
@@ -106,13 +131,19 @@ export const Settings: React.FC = () => {
               <Server className="w-4 h-4 text-semantic-verified" />
               <span>Appliance Runtime Health</span>
             </h2>
-            <StatusBadge label="HEALTHY" variant="verified" size="sm" />
+            <StatusBadge
+              label={isDemoMode ? 'STATIC DEMO (NO DAEMON)' : 'HEALTHY'}
+              variant={isDemoMode ? 'warning' : 'verified'}
+              size="sm"
+            />
           </div>
 
           <div className="space-y-3 font-mono">
             <div className="flex justify-between items-center py-1 border-b border-border-subtle">
               <span className="font-sans text-text-muted">Daemon Runtime:</span>
-              <span className="text-text-primary">FastAPI ASGI (127.0.0.1:8000)</span>
+              <span className="text-text-primary">
+                {isDemoMode ? 'Static Browser Bundle (Daemon Offline)' : 'FastAPI ASGI (127.0.0.1:8000)'}
+              </span>
             </div>
             <div className="flex justify-between items-center py-1 border-b border-border-subtle">
               <span className="font-sans text-text-muted">Analytical Lakehouse:</span>

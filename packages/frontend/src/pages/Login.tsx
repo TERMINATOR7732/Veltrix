@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Lock, AlertTriangle, Compass } from 'lucide-react';
-import { useAuthStore } from '../auth/useAuthStore';
+import { isStaticPagesHost, useAuthStore } from '../auth/useAuthStore';
 
 export const Login: React.FC = () => {
   const navigate = useNavigate();
@@ -13,6 +13,12 @@ export const Login: React.FC = () => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isStaticPagesHost()) {
+      setErrorMessage(
+        'Local operator authentication requires the self-hosted Veltrix daemon (127.0.0.1:8000). Use "Explore Static Demo Preview" on GitHub Pages.'
+      );
+      return;
+    }
     setIsLoading(true);
     setErrorMessage(null);
     try {

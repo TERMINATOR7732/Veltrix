@@ -22,7 +22,7 @@ import { CostAnomaly, DailySpendPoint, KPISummary, LedgerEvent } from '../types'
 
 export const CommandCenter: React.FC = () => {
   const navigate = useNavigate();
-  const { activeOrg } = useAuthStore();
+  const { activeOrg, isDemoMode } = useAuthStore();
   const orgId = activeOrg?.id || '9d69fedf-aef6-4f16-8367-b2768ce0de39';
 
   const [kpis, setKpis] = useState<KPISummary | null>(null);
@@ -129,8 +129,11 @@ export const CommandCenter: React.FC = () => {
             <span className="text-text-muted">·</span>
             <span className="text-xs text-text-muted">FOCUS 1.2 Audited Lakehouse</span>
           </div>
-          <h1 className="text-xl font-bold text-text-primary tracking-tight mt-0.5">
-            Command Center
+          <h1 className="text-xl font-bold text-text-primary tracking-tight mt-0.5 flex items-center gap-2">
+            <span>Command Center</span>
+            {isDemoMode && (
+              <StatusBadge label="DEMO DATA — UNVERIFIED" variant="warning" size="sm" />
+            )}
           </h1>
         </div>
 
@@ -210,19 +213,27 @@ export const CommandCenter: React.FC = () => {
             <span className="text-[10px] font-mono uppercase tracking-wider text-text-secondary font-semibold">
               Verified Cash Savings
             </span>
-            <StatusBadge label="Production Only" variant="verified" size="sm" />
+            <StatusBadge
+              label={isDemoMode ? 'DEMO (UNVERIFIED)' : 'Production Only'}
+              variant={isDemoMode ? 'warning' : 'verified'}
+              size="sm"
+            />
           </div>
-          <div className="text-2xl font-bold font-tabular text-emerald-400">
+          <div className={`text-2xl font-bold font-tabular ${isDemoMode ? 'text-amber-400' : 'text-emerald-400'}`}>
             {formatMicros(kpis?.verified_cash_savings_micros, kpis?.currency || 'USD')}
           </div>
           <div className="flex items-center justify-between text-xs mt-2 pt-2 border-t border-border-subtle">
             <span className="text-text-secondary font-medium font-tabular">
-              {kpis
+              {isDemoMode && kpis?.synthetic_verified_cash_savings_micros
+                ? `Simulated Demo Opportunity: ${formatMicros(kpis.synthetic_verified_cash_savings_micros, kpis.currency || 'USD')}`
+                : kpis
                 ? `+${formatMicros(kpis.cost_avoidance_micros, kpis.currency || 'USD')} Avoidance`
                 : 'Unavailable'}
             </span>
             <span className="text-text-muted text-[11px] font-mono">
-              {kpis?.synthetic_verified_cash_savings_micros
+              {isDemoMode
+                ? 'Unverified Demo'
+                : kpis?.synthetic_verified_cash_savings_micros
                 ? `Excl. ${formatMicros(kpis.synthetic_verified_cash_savings_micros, kpis.currency || 'USD')} Synth`
                 : 'SCM Attributed'}
             </span>
